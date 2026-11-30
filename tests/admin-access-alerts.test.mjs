@@ -87,7 +87,7 @@ assert.equal(signupDB.payments[0].alertLocation.timezone, 'Asia/Kolkata');
 assert.equal(signupResponses.length, 3);
 assert.doesNotMatch(JSON.stringify(signupResponses), /alertLocation|Asia\/Kolkata/);
 
-const app = readFileSync('src/App.jsx', 'utf8');
+const app = readFileSync('src/AdminDashboard.jsx', 'utf8');
 const formatStart = app.indexOf('function formatDateTime(');
 const formatEnd = app.indexOf('function deviceType(', formatStart);
 const formatDateTime = vm.runInNewContext(app.slice(formatStart, formatEnd) + '\nformatDateTime');

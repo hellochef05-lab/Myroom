@@ -44,8 +44,9 @@ if (isAdminRoute) {
 }
 
 // Start downloading the app while the lightweight Engine gate connects.
-const appModule = import("./App.jsx");
-const App = lazy(() => appModule);
+const screenModule = isAdminRoute ? import("./AdminDashboard.jsx") : import("./App.jsx");
+const Screen = lazy(() => screenModule);
+const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:4000";
 const loading = (
   <main className="sayup-launch-brand" aria-busy="true" aria-label={isAdminRoute ? "SayUp Admin" : "SayUp"}>
     <img src="/pwa-192x192.png" alt="" width="74" height="74" />
@@ -70,9 +71,15 @@ if ("serviceWorker" in navigator) {
 
 createRoot(document.getElementById("root")).render(
   <StrictMode>
-    {isAdminRoute ? <Suspense fallback={loading}><App /></Suspense> : (
-      <PublicEngineGate apiBase={import.meta.env.VITE_API_BASE_URL || "http://localhost:4000"}>
-        <Suspense fallback={loading}><App /></Suspense>
+    {isAdminRoute ? (
+      <Suspense fallback={loading}>
+        <Screen API_BASE={apiBase} onBack={() => {
+          window.location.href = isAdminHostname ? "https://sayup-chat.vercel.app/" : "/";
+        }} />
+      </Suspense>
+    ) : (
+      <PublicEngineGate apiBase={apiBase}>
+        <Suspense fallback={loading}><Screen /></Suspense>
       </PublicEngineGate>
     )}
   </StrictMode>
