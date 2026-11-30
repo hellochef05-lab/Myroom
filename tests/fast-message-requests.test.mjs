@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 const source = fs.readFileSync('src/App.jsx', 'utf8');
-const start = source.indexOf('function getStreamClient()');
+const start = source.indexOf('function getStreamClient(');
 const end = source.indexOf('\nasync function connectStreamUserWithRetry', start);
 const handlers = [];
 const client = { axiosInstance: { interceptors: { request: { use(fn) { handlers.push(fn); } } } } };
@@ -10,11 +10,11 @@ let defaults;
 const configure = fs.existsSync('src/fastMessageRequests.js')
   ? (await import('../src/fastMessageRequests.js')).configureFastMessageRequests
   : value => value;
+const mockStreamChat = { getInstance(_key, options) { defaults = options; return client; } };
 const factory = vm.runInNewContext(source.slice(start, end) + '\ngetStreamClient', {
-  StreamChat: { getInstance(key, options) { defaults = options; return client; } },
   apiKey: 'test-key', STREAM_REQUEST_TIMEOUT_MS: 20000, configureFastMessageRequests: configure,
 });
-factory(); factory();
+factory(mockStreamChat); factory(mockStreamChat);
 const configFor = (url, method = 'post', timeout = defaults.timeout) => handlers.reduce((config, fn) => fn(config), { url, method, timeout });
 assert.equal(configFor('https://chat.stream-io-api.com/channels/messaging/room/message').timeout, 6000,
   'a stalled message request must not hold subsequent messages for the global 20-second request timeout');

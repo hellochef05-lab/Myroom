@@ -1,0 +1,2 @@
+/* Keep room styles in control when the vendor sheet loads after sign-in. */
+@import "stream-chat-react/dist/css/v2/index.css" layer(sayup-stream);

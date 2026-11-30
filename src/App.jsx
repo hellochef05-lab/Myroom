@@ -23,29 +23,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { StreamChat } from "stream-chat";
-import {
-  Attachment,
-  Chat,
-  Channel,
-  MessageInput,
-  MessageList,
-  SendButton as StreamSendButton,
-  SimpleReactionsList,
-  Thread,
-  TypingIndicator as StreamTypingIndicator,
-  Window,
-  MessageSimple,
-  useChatContext,
-  useChannelActionContext,
-  useChannelStateContext,
-  useMessageComposer,
-  useMessageContext,
-  useMessageInputContext,
-  useStateStore,
-} from "stream-chat-react";
 import { createPortal } from "react-dom";
-import "stream-chat-react/dist/css/v2/index.css";
 import "./App.css";
 import SayUpV2Hub from "./SayUpV2Hub";
 
@@ -85,7 +63,18 @@ const apiKey = import.meta.env.VITE_STREAM_API_KEY;
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:4000";
 const loadCallIceConfig = createIceConfigLoader(`${API_BASE}/api/call/ice-servers`);
 
-function getStreamClient() {
+const ChatRuntimeContext = createContext(null);
+let chatRuntimeRequest;
+
+function loadChatRuntime() {
+  chatRuntimeRequest ||= import("./streamRuntime.js").catch((error) => {
+    chatRuntimeRequest = undefined;
+    throw error;
+  });
+  return chatRuntimeRequest;
+}
+
+function getStreamClient(StreamChat) {
   return configureFastMessageRequests(StreamChat.getInstance(apiKey, {
     timeout: STREAM_REQUEST_TIMEOUT_MS,
     recoverStateOnReconnect: true,
@@ -208,6 +197,7 @@ const quotedMessageSelector = (state) => ({
 });
 
 function WhatsAppQuotedMessagePreview() {
+  const { useMessageComposer, useStateStore } = useContext(ChatRuntimeContext);
   const messageComposer = useMessageComposer();
   const { pendingDeleteIds } = useContext(ChatMessageActionsContext);
   const { quotedMessage } =
@@ -347,6 +337,7 @@ function HiddenBottomIndicator() {
 }
 
 function LatestMessageList({ channelId }) {
+  const { MessageList, useChannelStateContext } = useContext(ChatRuntimeContext);
   const listHostRef = useRef(null);
   const followFrameRef = useRef(0);
   const pinnedToLatestRef = useRef(true);
@@ -519,6 +510,7 @@ function LatestMessageList({ channelId }) {
 const SAYUP_OUTBOX_PREFIX = "sayup_outbox_v1";
 
 function KeepTypingSendButton({ sendMessage }) {
+  const { SendButton: StreamSendButton, useMessageInputContext } = useContext(ChatRuntimeContext);
   const { textareaRef } = useMessageInputContext();
   const keepFocus = (event) => {
     const textarea = textareaRef.current;
@@ -531,6 +523,7 @@ function KeepTypingSendButton({ sendMessage }) {
 }
 
 function ReliableMessageInput(props) {
+  const { MessageInput, useMessageComposer, useChannelActionContext, useChannelStateContext } = useContext(ChatRuntimeContext);
   const messageComposer = useMessageComposer();
   const { updateMessage } = useChannelActionContext("ReliableMessageInput");
   const { channel } = useChannelStateContext("ReliableMessageInput");
@@ -979,6 +972,7 @@ function CallHeader({
   clearingChat,
   onOpenV2,
 }) {
+  const { TypingIndicator: StreamTypingIndicator, useChatContext } = useContext(ChatRuntimeContext);
   const roomPresence = useRoomPresenceMembers();
   const { client: chatClient } = useChatContext();
   const otherMembers = roomPresence.filter(member => member.userId !== chatClient?.userID);
@@ -4385,6 +4379,7 @@ function AdminDashboard({ API_BASE, onBack }) {
 const ChatMessageActionsContext = createContext(null);
 
 function CustomImage(props) {
+  const { useMessageContext } = useContext(ChatRuntimeContext);
   const { normaliseMediaAttachment, openMediaPreview } = useContext(ChatMessageActionsContext);
   const { message } = useMessageContext();
     const attachment = {
@@ -4410,10 +4405,12 @@ function CustomImage(props) {
 }
 
 function CustomAttachment(props) {
+  const { Attachment } = useContext(ChatRuntimeContext);
     return <Attachment {...props} Image={CustomImage} />;
 }
 
 function MyMessage(props) {
+  const { SimpleReactionsList, useMessageContext, useMessageComposer, useChannelActionContext, useChannelStateContext } = useContext(ChatRuntimeContext);
   const { client, name, accessKey, renderMessageAttachments, toggleBookmark, bookmarkedIds, pendingDeleteIds, setMessageDeletePending, closeDeletedMedia } = useContext(ChatMessageActionsContext);
     const context = useMessageContext();
     const messageComposer = useMessageComposer();
@@ -5165,6 +5162,7 @@ useEffect(() => {
   }, []);
 
   const [client, setClient] = useState(null);
+  const [chatRuntime, setChatRuntime] = useState(null);
   const [channel, setChannel] = useState(null);
   const [name, setName] = useState("");
   const [room, setRoom] = useState("");
@@ -6347,6 +6345,11 @@ async function adminUpdateTicketStatus(requestId, status) {
   }
 }
 
+  function prepareRoomLogin() {
+    void loadChatRuntime().catch(() => {});
+    void getClientLocationInfo(60000);
+  }
+
   async function joinRoom() {
   if (!name || !accessKey || !room) {
     alert("Enter your name, Access Key and room number");
@@ -6397,7 +6400,7 @@ async function adminUpdateTicketStatus(requestId, status) {
 
       // Login validation and Stream token creation are independent server calls.
       // Starting both together removes an entire network round trip from joining.
-      const [loginRes, tokenRes] = await Promise.all([loginRequest, tokenRequest]);
+      const [loginRes, tokenRes, runtime] = await Promise.all([loginRequest, tokenRequest, loadChatRuntime()]);
       const [loginData, tokenData] = await Promise.all([
         loginRes.json().catch(() => ({})),
         tokenRes.json().catch(() => ({})),
@@ -6413,7 +6416,7 @@ async function adminUpdateTicketStatus(requestId, status) {
       setLoggedUser(loginData.user);
       localStorage.setItem("logged_user", JSON.stringify(loginData.user));
 
-      chatClient = getStreamClient();
+      chatClient = getStreamClient(runtime.StreamChat);
       await connectStreamUserWithRetry(
         chatClient,
         {
@@ -6457,6 +6460,7 @@ async function adminUpdateTicketStatus(requestId, status) {
         // Non-fatal if Stream already added us via token route.
       }
 
+      setChatRuntime(runtime);
       setChannel(roomChannel);
       setClient(chatClient);
     } catch (err) {
@@ -6732,7 +6736,7 @@ async function adminUpdateTicketStatus(requestId, status) {
         )}
 
         {otherAttachments.length > 0 && (
-          <Attachment attachments={otherAttachments} />
+          <chatRuntime.Attachment attachments={otherAttachments} />
         )}
       </>
     );
@@ -7160,6 +7164,7 @@ async function adminUpdateTicketStatus(requestId, status) {
                     className="sayup-auth-input"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
+                    onFocus={prepareRoomLogin}
                     placeholder="Any name"
                     style={{ ...supportInputStyle, marginBottom: 14 }}
                   />
@@ -7171,6 +7176,7 @@ async function adminUpdateTicketStatus(requestId, status) {
                     className="sayup-auth-input"
                     value={accessKey}
                     onChange={(e) => setAccessKey(e.target.value)}
+                    onFocus={prepareRoomLogin}
                     placeholder="Enter Access Key"
                     style={{ ...supportInputStyle, marginBottom: 14 }}
                   />
@@ -7182,6 +7188,7 @@ async function adminUpdateTicketStatus(requestId, status) {
                     className="sayup-auth-input"
                     value={room}
                     onChange={(e) => setRoom(e.target.value)}
+                    onFocus={prepareRoomLogin}
                     placeholder="Enter room code"
                     style={{ ...supportInputStyle, marginBottom: 18 }}
                   />
@@ -7488,9 +7495,11 @@ async function adminUpdateTicketStatus(requestId, status) {
     );
   }
 
-  if (!channel) {
+  if (!channel || !chatRuntime) {
     return <div style={{ padding: 20 }}>Loading chat...</div>;
   }
+
+  const { Chat, Channel, Thread, Window } = chatRuntime;
 
   return (
     <RoomPresenceProvider apiBase={API_BASE} accessKey={loggedUser?.accessKey}
@@ -7602,6 +7611,7 @@ async function adminUpdateTicketStatus(requestId, status) {
         <ChatMessageActionsContext.Provider value={{ client, name, accessKey,
           renderMessageAttachments, toggleBookmark, bookmarkedIds,
           normaliseMediaAttachment, openMediaPreview, pendingDeleteIds, setMessageDeletePending, closeDeletedMedia }}>
+        <ChatRuntimeContext.Provider value={chatRuntime}>
         <Chat client={client} theme="messaging light">
           <ChatConnectionRecovery client={client} channel={channel} />
           <Channel
@@ -7705,6 +7715,7 @@ async function adminUpdateTicketStatus(requestId, status) {
             </RoomReadReceiptCoordinator>
           </Channel>
         </Chat>
+        </ChatRuntimeContext.Provider>
         </ChatMessageActionsContext.Provider>
 
         <SupportModal
