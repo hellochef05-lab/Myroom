@@ -41,6 +41,25 @@ try {
   await assertConnectingShell();
   globalThis.fetch = async () => Response.json({ success: true, database: 'connected' });
   await assertConnectingShell();
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  try {
+    let abortPageCheck;
+    globalThis.setTimeout = (callback, ms) => {
+      assert.equal(ms, 500, 'a slow backend should not hold up the landing response');
+      abortPageCheck = callback;
+    };
+    globalThis.clearTimeout = () => {};
+    globalThis.fetch = async (_url, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    const connecting = assertConnectingShell();
+    abortPageCheck();
+    await connecting;
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
 } finally {
   globalThis.fetch = originalFetch;
 }

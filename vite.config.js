@@ -9,6 +9,7 @@ export default defineConfig({
 
     VitePWA({
       registerType: "prompt",
+      injectRegister: "script-defer",
 
       includeAssets: [
         "favicon.ico",
@@ -91,9 +92,7 @@ devOptions: {
     },
   ],
   build: {
-    // Stream's complete messaging UI is intentionally isolated from the
-    // lightweight SayUp shell; its vendor chunk is large but independently
-    // cached and no longer inflates the application entry bundle.
+    // Keep React available to the startup screen without pulling in Stream.
     chunkSizeWarningLimit: 1200,
     rollupOptions: {
       input: {
@@ -102,6 +101,7 @@ devOptions: {
       },
       output: {
         manualChunks(id) {
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react-vendor";
           if (id.includes("stream-chat-react")) return "chat-ui-vendor";
           if (id.includes("/node_modules/stream-chat/")) return "chat-core-vendor";
           if (id.includes("@daily-co")) return "call-vendor";

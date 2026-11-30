@@ -1,7 +1,6 @@
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
-import App from "./App.jsx";
 import PublicEngineGate from "./PublicEngineGate.jsx";
 
 const isStandaloneApp =
@@ -44,6 +43,11 @@ if (isAdminRoute) {
   themeColor?.setAttribute("content", "#0f766e");
 }
 
+// Start downloading the app while the lightweight Engine gate connects.
+const appModule = import("./App.jsx");
+const App = lazy(() => appModule);
+const loading = <main className="sayup-launch-status" aria-live="polite"><h1>Opening Sayup…</h1></main>;
+
 if ("serviceWorker" in navigator) {
   // Never reload an active document when a worker takes control. New versions
   // wait until all app windows close; chats, calls and drafts keep their state.
@@ -62,9 +66,9 @@ if ("serviceWorker" in navigator) {
 
 createRoot(document.getElementById("root")).render(
   <StrictMode>
-    {isAdminRoute ? <App /> : (
+    {isAdminRoute ? <Suspense fallback={loading}><App /></Suspense> : (
       <PublicEngineGate apiBase={import.meta.env.VITE_API_BASE_URL || "http://localhost:4000"}>
-        <App />
+        <Suspense fallback={loading}><App /></Suspense>
       </PublicEngineGate>
     )}
   </StrictMode>

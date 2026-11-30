@@ -65,7 +65,7 @@ export default function PublicEngineGate({ apiBase, children }) {
 
   if (status === "on") return children;
   return (
-    <main style={{ maxWidth: "34rem", margin: "12vh auto", padding: "1.5rem" }} aria-live="polite">
+    <main className="sayup-launch-status" aria-live="polite">
       <h1>{status === "checking" ? "Connecting to Sayup…" : ENGINE_UNAVAILABLE}</h1>
       {status === "checking" && <p>The server may take a moment to wake up. Sayup will keep trying.</p>}
       {status === "off" && <a href="/">Try again</a>}
