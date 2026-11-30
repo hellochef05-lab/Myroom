@@ -38,8 +38,8 @@ const { transformSync } = await import('esbuild');
 const { default: React } = await import('react');
 const { renderToStaticMarkup } = await import('react-dom/server');
 const { adminViewTitles } = await import('../src/adminNavigation.js');
-const app = readFileSync('src/App.jsx', 'utf8');
-const adminSource = app.slice(app.indexOf('const inputClass'), app.indexOf('const ChatMessageActionsContext'));
+const app = readFileSync('src/AdminDashboard.jsx', 'utf8');
+const adminSource = app.slice(app.indexOf('const inputClass')).replace('export default function AdminDashboard', 'function AdminDashboard');
 const compiled = transformSync(adminSource, { loader: 'jsx' }).code;
 const renderPage = (section, authenticated = true) => {
   let call = 0;
