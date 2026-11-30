@@ -7,11 +7,13 @@ import { createOutboxFlusher, createDraftSafeSubmit } from "./messageOutbox.js";
 import { createRoomJoiner, callTransports, callFailureMessage, CALL_SIGNAL_ACK_TIMEOUT_MS } from "./callSignaling.js";
 import { createIceConfigLoader, callVideoConstraints, applyCallBandwidthLimits } from "./callNetwork.js";
 import { getChatViewportGeometry } from "./chatViewport.js";
-import { chatReactions } from "./chatReactions.js";
+import { chatReactions, getReactionEmoji, quickChatReactions } from "./chatReactions.js";
 import FloatingReactions from "./FloatingReactions.jsx";
 import { adminViewFromHash, adminViewTitles, navigateAdminView } from "./adminNavigation.js";
 import {
   createContext,
+  lazy,
+  Suspense,
   useContext,
   useCallback,
   useEffect,
@@ -63,6 +65,7 @@ import {
   MoreHorizontal,
   Palette,
   Pin,
+  Plus,
   Phone,
   PhoneOff,
   Reply,
@@ -110,13 +113,21 @@ async function connectStreamUserWithRetry(chatClient, user, token) {
   throw lastError || new Error("Could not connect on this slow network. Keep trying.");
 }
 
-const streamReactionOptions = chatReactions.map(({ type, emoji, label }) => ({
-  type,
-  name: label,
-  Component: function ReactionEmoji() {
-    return <span>{emoji}</span>;
-  },
-}));
+const FullReactionPicker = lazy(() => import("./FullReactionPicker.jsx"));
+
+function streamReactionOption(type, emoji, label) {
+  return {
+    type,
+    name: label,
+    Component: function ReactionEmoji() {
+      return <span>{emoji}</span>;
+    },
+  };
+}
+
+const streamReactionOptions = chatReactions.map(({ type, emoji, label }) =>
+  streamReactionOption(type, emoji, label)
+);
 
 const SAYUP_UI_THEMES = [
   { id: "champagne", label: "Champagne" },
@@ -4410,6 +4421,7 @@ function MyMessage(props) {
     const message = context?.message || props?.message;
     const contextGroupStyles = context?.groupStyles || props?.groupStyles || [];
     const [actionsOpen, setActionsOpen] = useState(false);
+    const [showMoreReactions, setShowMoreReactions] = useState(false);
     const [actionMenuPosition, setActionMenuPosition] = useState(null);
     const messageBubbleRef = useRef(null);
     const longPressTimerRef = useRef(0);
@@ -4516,6 +4528,11 @@ function MyMessage(props) {
       Array.isArray(message.attachments) && message.attachments.length > 0;
     const allowedActions = context?.getMessageActions?.() || [];
     const canUseAction = (action) => allowedActions.includes(action);
+    const customReactions = Object.keys(message.reaction_groups || {}).flatMap((type) => {
+      if (!type.startsWith("emoji_")) return [];
+      const emoji = getReactionEmoji(type);
+      return emoji ? [streamReactionOption(type, emoji, emoji)] : [];
+    });
     const clearLongPress = () => {
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = 0;
@@ -4530,6 +4547,7 @@ function MyMessage(props) {
         top: bubbleRect.top - 62,
       });
       longPressTriggeredRef.current = true;
+      setShowMoreReactions(false);
       setActionsOpen(true);
       window.navigator.vibrate?.(15);
     };
@@ -4974,7 +4992,9 @@ function MyMessage(props) {
             </div>
 
             <div className="private-room-live-reactions">
-              <SimpleReactionsList />
+              <SimpleReactionsList
+                reactionOptions={customReactions.length ? [...streamReactionOptions, ...customReactions] : streamReactionOptions}
+              />
             </div>
 
             {endsGroup && !isMiddle && (
@@ -5003,7 +5023,7 @@ function MyMessage(props) {
               }}
             >
               <div className="private-room-reaction-picker" aria-label="React to message">
-                {chatReactions.map((reaction) => (
+                {quickChatReactions.map((reaction) => (
                   <button
                     type="button"
                     key={reaction.type}
@@ -5013,73 +5033,90 @@ function MyMessage(props) {
                     {reaction.emoji}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  className="sayup-more-reactions"
+                  aria-label="More emoji reactions"
+                  aria-expanded={showMoreReactions}
+                  onClick={() => setShowMoreReactions((open) => !open)}
+                >
+                  <Plus size={21} aria-hidden="true" />
+                </button>
               </div>
 
-              <div className="private-room-message-action-list">
-                <button type="button" onClick={quoteMessage}>
-                  <span><Reply size={19} /></span>
-                  Reply
-                </button>
-
-                <button type="button" onClick={copySelectedMessage}>
-                  <span><Copy size={19} /></span>
-                  Copy
-                </button>
-
-                <button type="button" onClick={() => { toggleBookmark(message.id); setActionsOpen(false); }}>
-                  <span>★</span>
-                  {bookmarkedIds.includes(message.id) ? "Remove from saved" : "Save message"}
-                </button>
-
-                <button type="button" onClick={forwardSelectedMessage}>
-                  <span>➜</span>
-                  Forward
-                </button>
-
-                {isMine && canUseAction("edit") && (
-                  <button type="button" onClick={editSelectedMessage}>
-                    <span>✎</span>
-                    Edit message
+              {showMoreReactions ? (
+                <div className="sayup-full-reaction-picker">
+                  <Suspense fallback={<p role="status">Loading emoji…</p>}>
+                    <FullReactionPicker onReact={addReaction} />
+                  </Suspense>
+                </div>
+              ) : (
+                <div className="private-room-message-action-list">
+                  <button type="button" onClick={quoteMessage}>
+                    <span><Reply size={19} /></span>
+                    Reply
                   </button>
-                )}
 
-                {canUseAction("pin") && (
-                  <button
-                    type="button"
-                    onClick={(event) => {
-                      setActionsOpen(false);
-                      context?.handlePin?.(event);
-                    }}
-                  >
-                    <span><Pin size={19} /></span>
-                    {message.pinned ? "Unpin" : "Pin message"}
+                  <button type="button" onClick={copySelectedMessage}>
+                    <span><Copy size={19} /></span>
+                    Copy
                   </button>
-                )}
 
-                {canUseAction("markUnread") && (
-                  <button
-                    type="button"
-                    onClick={(event) => {
-                      setActionsOpen(false);
-                      context?.handleMarkUnread?.(event);
-                    }}
-                  >
-                    <span><CircleDot size={19} /></span>
-                    Mark as unread
+                  <button type="button" onClick={() => { toggleBookmark(message.id); setActionsOpen(false); }}>
+                    <span>★</span>
+                    {bookmarkedIds.includes(message.id) ? "Remove from saved" : "Save message"}
                   </button>
-                )}
 
-                {isMine && canUseAction("delete") && (
-                  <button
-                    type="button"
-                    className="is-destructive"
-                    onClick={deleteSelectedMessage}
-                  >
-                    <span><Trash2 size={19} /></span>
-                    Delete message
+                  <button type="button" onClick={forwardSelectedMessage}>
+                    <span>➜</span>
+                    Forward
                   </button>
-                )}
-              </div>
+
+                  {isMine && canUseAction("edit") && (
+                    <button type="button" onClick={editSelectedMessage}>
+                      <span>✎</span>
+                      Edit message
+                    </button>
+                  )}
+
+                  {canUseAction("pin") && (
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        setActionsOpen(false);
+                        context?.handlePin?.(event);
+                      }}
+                    >
+                      <span><Pin size={19} /></span>
+                      {message.pinned ? "Unpin" : "Pin message"}
+                    </button>
+                  )}
+
+                  {canUseAction("markUnread") && (
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        setActionsOpen(false);
+                        context?.handleMarkUnread?.(event);
+                      }}
+                    >
+                      <span><CircleDot size={19} /></span>
+                      Mark as unread
+                    </button>
+                  )}
+
+                  {isMine && canUseAction("delete") && (
+                    <button
+                      type="button"
+                      className="is-destructive"
+                      onClick={deleteSelectedMessage}
+                    >
+                      <span><Trash2 size={19} /></span>
+                      Delete message
+                    </button>
+                  )}
+                </div>
+              )}
 
             </div>
           </div>,

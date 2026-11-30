@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { transformSync } from "esbuild";
-import { chatReactions } from "../src/chatReactions.js";
+import { getEmojiOnly, getReactionEmoji, getReactionType, quickChatReactions } from "../src/chatReactions.js";
 
 const sourceUrl = new URL("../src/FloatingReactions.jsx", import.meta.url);
 const source = readFileSync(sourceUrl, "utf8");
@@ -22,7 +22,7 @@ const channel = {
 const element = (type, props, key) => ({ type, props, key });
 const imports = {
   "react/jsx-runtime": { jsx: element },
-  "./chatReactions.js": { chatReactions },
+  "./chatReactions.js": { getEmojiOnly, getReactionEmoji },
   react: {
     useEffect: (effect) => effects.push(effect),
     useRef: () => sequence,
@@ -39,6 +39,7 @@ runInNewContext(code, {
 const FloatingReactions = module.exports.default;
 const render = () => FloatingReactions({ channel });
 const emit = (type, reaction) => listeners.get(type)?.({ reaction });
+const send = (id, text) => listeners.get("message.new")?.({ message: { id, text, type: "regular" } });
 
 render();
 const dispose = effects[0]();
@@ -62,6 +63,23 @@ document.hidden = true;
 emit("reaction.new", { type: "wow" });
 document.hidden = false;
 assert.equal(render().props.children.length, 1, "skip animations in reduced motion and hidden tabs");
+
+assert.equal(quickChatReactions.length, 6);
+assert.equal(getReactionType("❤️"), "love", "reuse the existing reaction type for the same emoji");
+assert.equal(getReactionEmoji(getReactionType("🧑🏽‍🍳")), "🧑🏽‍🍳");
+assert.equal(getReactionEmoji(getReactionType("🇮🇳")), "🇮🇳");
+assert.equal(getReactionEmoji(getReactionType("🫩")), "🫩");
+assert.equal(getReactionType("a"), null);
+assert.equal(getReactionEmoji("emoji_zzzz"), null);
+assert.equal(getReactionEmoji("emoji_2p"), null);
+emit("reaction.new", { type: getReactionType("🫶🏽") });
+send("one", "🧑🏽‍🍳 🇮🇳");
+send("one", "🧑🏽‍🍳 🇮🇳");
+send("two", "Hello 🙂");
+send("three", "123");
+const currentEmojis = Array.from(render().props.children, (child) => child.props.children.props.children);
+assert.deepEqual(currentEmojis, ["❤️", "🫶🏽", "🧑🏽‍🍳", "🇮🇳"]);
+assert.deepEqual(getEmojiOnly("  2️⃣ 👍🏽  "), ["2️⃣", "👍🏽"]);
 
 for (let i = 0; i < 6; i++) emit("reaction.new", { type: "haha" });
 assert.equal(render().props.children.length, 4, "reaction bursts have a bounded number of animations");

@@ -2378,7 +2378,7 @@ html[data-sayup-palette="midnight"] .private-room-chat-page .sayup-composer-repl
   position: absolute;
   bottom: 0;
   transform: translateX(-50%);
-  font-size: clamp(28px, 7vw, 42px);
+  font-size: clamp(56px, 14vw, 84px);
   line-height: 1;
 }
 
@@ -2836,6 +2836,30 @@ html[data-sayup-palette="midnight"] .private-room-chat-page .sayup-composer-repl
 .private-room-reaction-picker button:active {
   background: #edf7f4;
   transform: scale(1.16);
+}
+
+.sayup-more-reactions svg {
+  border-radius: 50%;
+  color: #0b6b57;
+  background: #e4f0eb;
+  box-sizing: content-box;
+  padding: 3px;
+}
+
+.sayup-full-reaction-picker {
+  height: 360px;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 18px;
+  background: #fffdf9;
+}
+
+.sayup-full-reaction-picker > p {
+  padding: 0 1rem;
+}
+
+.sayup-full-reaction-picker input {
+  font-size: 16px;
 }
 
 .private-room-message-action-list {
