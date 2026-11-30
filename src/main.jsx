@@ -46,7 +46,11 @@ if (isAdminRoute) {
 // Start downloading the app while the lightweight Engine gate connects.
 const appModule = import("./App.jsx");
 const App = lazy(() => appModule);
-const loading = <main className="sayup-launch-status" aria-live="polite"><h1>Opening Sayup…</h1></main>;
+const loading = (
+  <main className="sayup-launch-brand" aria-busy="true" aria-label={isAdminRoute ? "SayUp Admin" : "SayUp"}>
+    <img src="/pwa-192x192.png" alt="" width="74" height="74" />
+  </main>
+);
 
 if ("serviceWorker" in navigator) {
   // Never reload an active document when a worker takes control. New versions

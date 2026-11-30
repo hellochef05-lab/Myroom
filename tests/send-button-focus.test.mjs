@@ -14,8 +14,8 @@ test('tapping the room Send button preserves composer focus and sends once', () 
   const useMessageInputContext = () => ({ textareaRef: { current: composer } });
   const { code } = source ? transformSync(source, { loader: 'jsx' }) : { code: '' };
   const button = source ? vm.runInNewContext(`${code}\n${componentName}`, {
-    useMessageInputContext,
-    StreamSendButton: Symbol('SDK Send button'),
+    ChatRuntimeContext: {},
+    useContext: () => ({ useMessageInputContext, SendButton: Symbol('SDK Send button') }),
     React: { createElement: (_component, props) => props },
   }) : {};
   let sends = 0;

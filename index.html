@@ -33,12 +33,16 @@
     <link rel="shortcut icon" href="/favicon.ico" />
 
     <title>SayUp</title>
+    <style>
+      html, body { margin: 0; background: #f7f2ea; }
+      .sayup-launch-brand { min-height: 100dvh; display: grid; place-content: center; }
+    </style>
   </head>
 
   <body>
     <div id="root">
-      <main class="sayup-launch-status" aria-live="polite">
-        <h1>Opening Sayup…</h1>
+      <main class="sayup-launch-brand" aria-busy="true" aria-label="SayUp">
+        <img src="/pwa-192x192.png" alt="" width="74" height="74" />
       </main>
     </div>
 
