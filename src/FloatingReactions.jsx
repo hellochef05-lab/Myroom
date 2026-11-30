@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { chatReactions } from "./chatReactions.js";
+import { getEmojiOnly, getReactionEmoji } from "./chatReactions.js";
 
 export default function FloatingReactions({ channel }) {
   const [reactions, setReactions] = useState([]);
@@ -7,15 +7,30 @@ export default function FloatingReactions({ channel }) {
 
   useEffect(() => {
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const subscription = channel.on("reaction.new", ({ reaction }) => {
-      if (document.hidden || reducedMotion.matches) return;
-      const option = chatReactions.find(({ type }) => type === reaction?.type);
-      if (!option) return;
+    const recentMessageIds = new Set();
+    const animate = (emojis) => {
+      if (!emojis.length || document.hidden || reducedMotion.matches) return;
+      const next = emojis.slice(0, 4).map((emoji) => ({ id: nextId.current++, emoji }));
+      setReactions((current) => [...current, ...next].slice(-4));
+    };
 
-      const id = nextId.current++;
-      setReactions((current) => [...current.slice(-3), { id, emoji: option.emoji }]);
+    const reactionsSubscription = channel.on("reaction.new", ({ reaction }) => {
+      const emoji = getReactionEmoji(reaction?.type);
+      if (emoji) animate([emoji]);
     });
-    return () => subscription.unsubscribe();
+    const messagesSubscription = channel.on("message.new", ({ message }) => {
+      if (!message || message.type !== "regular" || message.deleted_at || message.attachments?.length) return;
+      if (recentMessageIds.has(message.id)) return;
+      const emojis = getEmojiOnly(message.text);
+      if (!emojis.length) return;
+      recentMessageIds.add(message.id);
+      if (recentMessageIds.size > 32) recentMessageIds.delete(recentMessageIds.values().next().value);
+      animate(emojis);
+    });
+    return () => {
+      reactionsSubscription.unsubscribe();
+      messagesSubscription.unsubscribe();
+    };
   }, [channel]);
 
   return (
