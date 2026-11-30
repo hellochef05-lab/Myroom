@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getEmojiOnly, getReactionEmoji } from "./chatReactions.js";
+import { subscribeToReactionFeedback } from "./reactionFeedback.js";
 
 export default function FloatingReactions({ channel }) {
   const [reactions, setReactions] = useState([]);
@@ -14,8 +15,8 @@ export default function FloatingReactions({ channel }) {
       setReactions((current) => [...current, ...next].slice(-4));
     };
 
-    const reactionsSubscription = channel.on("reaction.new", ({ reaction }) => {
-      const emoji = getReactionEmoji(reaction?.type);
+    const stopReactionFeedback = subscribeToReactionFeedback(channel, (type) => {
+      const emoji = getReactionEmoji(type);
       if (emoji) animate([emoji]);
     });
     const messagesSubscription = channel.on("message.new", ({ message }) => {
@@ -28,7 +29,7 @@ export default function FloatingReactions({ channel }) {
       animate(emojis);
     });
     return () => {
-      reactionsSubscription.unsubscribe();
+      stopReactionFeedback();
       messagesSubscription.unsubscribe();
     };
   }, [channel]);

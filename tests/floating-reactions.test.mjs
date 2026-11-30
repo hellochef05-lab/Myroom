@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { transformSync } from "esbuild";
+import { showLocalReaction, subscribeToReactionFeedback } from "../src/reactionFeedback.js";
 import { getEmojiOnly, getReactionEmoji, getReactionType, quickChatReactions } from "../src/chatReactions.js";
 
 const sourceUrl = new URL("../src/FloatingReactions.jsx", import.meta.url);
@@ -23,6 +24,7 @@ const element = (type, props, key) => ({ type, props, key });
 const imports = {
   "react/jsx-runtime": { jsx: element },
   "./chatReactions.js": { getEmojiOnly, getReactionEmoji },
+  "./reactionFeedback.js": { subscribeToReactionFeedback },
   react: {
     useEffect: (effect) => effects.push(effect),
     useRef: () => sequence,
@@ -43,8 +45,11 @@ const send = (id, text) => listeners.get("message.new")?.({ message: { id, text,
 
 render();
 const dispose = effects[0]();
-emit("reaction.new", { type: "angry", user_id: "me" });
-emit("reaction.new", { type: "love", user_id: "peer" });
+showLocalReaction(channel, "original", "me", "angry");
+assert.equal(render().props.children.length, 1, "the sender plays the animation before Stream echoes it");
+emit("reaction.new", { type: "angry", user_id: "me", message_id: "original" });
+assert.equal(render().props.children.length, 1, "Stream's echo does not replay the sender's animation");
+emit("reaction.new", { type: "love", user_id: "peer", message_id: "original" });
 emit("reaction.deleted", { type: "angry", user_id: "me" });
 emit("reaction.new", { type: "unrecognized" });
 const firstTray = render();
@@ -85,3 +90,35 @@ for (let i = 0; i < 6; i++) emit("reaction.new", { type: "haha" });
 assert.equal(render().props.children.length, 4, "reaction bursts have a bounded number of animations");
 dispose();
 assert.equal(listeners.size, 0, "leaving the room removes the subscription");
+
+const app = readFileSync(new URL("../src/App.jsx", import.meta.url), "utf8");
+const action = app.match(/    const addReaction = ([\s\S]+?)\n\n    const deleteSelectedMessage/)?.[1];
+assert.ok(action, "the message actions use the live reaction picker handler");
+const steps = [];
+let finishRequest;
+const selectedMessage = { id: "selected", own_reactions: [] };
+const reactFromPicker = runInNewContext(action, {
+  setActionsOpen: (open) => steps.push(open ? "open" : "close"),
+  channel,
+  channelCapabilities: { "send-reaction": true },
+  client: { userID: "me" },
+  message: selectedMessage,
+  showLocalReaction: (_channel, id, user, type) => steps.push(`${id}:${user}:${type}`),
+  context: {
+    handleReaction: (type) => {
+      steps.push(type);
+      return new Promise((resolve) => { finishRequest = resolve; });
+    },
+  },
+});
+const add = reactFromPicker("like", {});
+assert.deepEqual(steps, ["close", "selected:me:like", "like"], "the picker and animation respond before the request finishes");
+finishRequest();
+await add;
+
+steps.length = 0;
+selectedMessage.own_reactions = [{ type: "like", user_id: "me" }];
+const remove = reactFromPicker("like", {});
+assert.deepEqual(steps, ["close", "like"], "removing a reaction should not play an animation");
+finishRequest();
+await remove;

@@ -9,6 +9,7 @@ import { createIceConfigLoader, callVideoConstraints, applyCallBandwidthLimits }
 import { getChatViewportGeometry } from "./chatViewport.js";
 import { chatReactions, getReactionEmoji, quickChatReactions } from "./chatReactions.js";
 import FloatingReactions from "./FloatingReactions.jsx";
+import { showLocalReaction } from "./reactionFeedback.js";
 import { adminViewFromHash, adminViewTitles, navigateAdminView } from "./adminNavigation.js";
 import {
   createContext,
@@ -4417,7 +4418,7 @@ function MyMessage(props) {
     const context = useMessageContext();
     const messageComposer = useMessageComposer();
     const { jumpToMessage: jumpToOriginalMessage, deleteMessage, updateMessage } = useChannelActionContext();
-    const { channel, read: roomReadState = {} } = useChannelStateContext("MyMessage");
+    const { channel, channelCapabilities, read: roomReadState = {} } = useChannelStateContext("MyMessage");
     const message = context?.message || props?.message;
     const contextGroupStyles = context?.groupStyles || props?.groupStyles || [];
     const [actionsOpen, setActionsOpen] = useState(false);
@@ -4627,16 +4628,24 @@ function MyMessage(props) {
     };
 
     const addReaction = async (reactionType, event) => {
+      setActionsOpen(false);
+      if (!channel || !channelCapabilities?.["send-reaction"]) return;
+      const userId = client?.userID;
+      const alreadyReacted = message.own_reactions?.some((reaction) =>
+        reaction.type === reactionType && (reaction.user?.id || reaction.user_id) === userId
+      );
+      if (!alreadyReacted) showLocalReaction(channel, message.id, userId, reactionType);
+
       try {
         if (context?.handleReaction) {
           await context.handleReaction(reactionType, event);
+        } else if (alreadyReacted) {
+          await channel.deleteReaction(message.id, reactionType);
         } else {
-          await channel?.sendReaction(message.id, { type: reactionType });
+          await channel.sendReaction(message.id, { type: reactionType });
         }
       } catch (error) {
         console.error("Could not update reaction", error);
-      } finally {
-        setActionsOpen(false);
       }
     };
 
@@ -4993,6 +5002,7 @@ function MyMessage(props) {
 
             <div className="private-room-live-reactions">
               <SimpleReactionsList
+                handleReaction={addReaction}
                 reactionOptions={customReactions.length ? [...streamReactionOptions, ...customReactions] : streamReactionOptions}
               />
             </div>
