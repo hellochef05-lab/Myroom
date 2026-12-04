@@ -3391,20 +3391,38 @@ function MyMessage(props) {
       longPressTimerRef.current = window.setTimeout(openActions, 420);
     };
 
+    const resetReplyDrag = () => {
+      messageBubbleRef.current?.classList.remove("is-reply-dragging");
+      messageBubbleRef.current?.style.removeProperty("--reply-drag-transform");
+    };
+
     const trackTouchLongPressMovement = (event) => {
-      const start = longPressStartRef.current;
+      const start = swipeStartRef.current;
       const touch = event.touches?.[0];
-      if (!start || start.pointerId !== "touch" || !touch) return;
-      const moved = Math.hypot(touch.clientX - start.x, touch.clientY - start.y);
-      if (moved > 14) clearLongPress();
+      if (!start || !touch || longPressTriggeredRef.current) return;
+
+      const horizontal = touch.clientX - start.x;
+      const vertical = Math.abs(touch.clientY - start.y);
+      if (Math.hypot(horizontal, vertical) > 14) clearLongPress();
+      if (!start.axis && Math.max(Math.abs(horizontal), vertical) >= 10) {
+        start.axis = Math.abs(horizontal) > vertical ? "horizontal" : "vertical";
+      }
+      if (start.axis !== "horizontal") return;
+
+      const direction = isMine ? -1 : 1;
+      const offset = direction * Math.min(36, Math.max(0, horizontal * direction * 0.55));
+      const bubble = messageBubbleRef.current;
+      bubble?.classList.add("is-reply-dragging");
+      bubble?.style.setProperty("--reply-drag-transform", `translateX(${offset}px)`);
     };
 
     const finishTouchGesture = (event) => {
       const start = swipeStartRef.current;
       const touch = event.changedTouches?.[0];
       clearLongPress();
+      resetReplyDrag();
       swipeStartRef.current = null;
-      if (!start || !touch || longPressTriggeredRef.current) return;
+      if (!start || !touch || start.axis === "vertical" || longPressTriggeredRef.current) return;
       const horizontal = touch.clientX - start.x;
       const vertical = Math.abs(touch.clientY - start.y);
       const replyDistance = isMine ? -58 : 58;
@@ -3569,6 +3587,7 @@ function MyMessage(props) {
       onTouchEnd: finishTouchGesture,
       onTouchCancel: () => {
         clearLongPress();
+        resetReplyDrag();
         swipeStartRef.current = null;
       },
       onDragStart: (event) => event.preventDefault(),
