@@ -9,7 +9,7 @@ assert.equal(result.lastSeenAt, '2026-11-14T10:59:00Z', 'use confirmed room acti
 assert.equal(result.leftAt, recorded[0].leftAt, 'keep the confirmed room departure');
 assert.equal(mergeRoomPresence([], recorded)[0].leftAt, recorded[0].leftAt, 'recorded-only status remains available as fallback');
 result = mergeRoomPresence([{ userId: 'bob', name: 'Bob', isOnline: true }], [])[0];
-assert.equal(result.isOnline, true, 'online does not require historical timestamps');
+assert.equal(result.isOnline, undefined, 'a global connection alone does not confirm room presence');
 result = mergeRoomPresence([{ userId: 'bob', isOnline: false }], [{ ...recorded[0], isOnline: true, leftAt: null }])[0];
 assert.equal(result.isOnline, true, 'an active room heartbeat confirms room presence');
-console.log('Presence merge passed: confirmed room status takes precedence and live presence is available as a fallback.');
+console.log('Presence merge passed: confirmed room status takes precedence and global activity cannot show a room member online.');
