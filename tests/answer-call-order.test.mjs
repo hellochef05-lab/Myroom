@@ -27,6 +27,7 @@ function setup() {
     incomingRoutesRef: { current: warmed }, answerPreparedPeerRef: { current: null },
     pcRef: { current: pc }, pendingOfferRef: { current: savedOffer }, iceQueueRef: { current: [] },
     emitCallSignal(data) { events.push(data.type); },
+    flushRemoteIce: async () => {},
     startLocalMedia() { events.push('media'); return new Promise(resolve => { finishMedia = resolve; }); },
     prepareCallRoutes(peer, lookup) {
       assert.equal(peer, pc); assert.equal(lookup, warmed);

@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { isCandidateForDescription } from "../src/callNetwork.js";
 
 const source = readFileSync("src/App.jsx", "utf8");
 const start = source.indexOf("    const onSignal = async (data) => {");
 const end = source.indexOf('\n    s.on("signal", onSignal);', start);
 const callIdRef = { current: "latest-call" };
+const signalingPeerRef = { current: null };
 const iceQueueRef = { current: [] };
 const pendingOfferRef = { current: null };
 const rings = [];
@@ -14,7 +16,7 @@ const onSignal = runInNewContext(source.slice(start, end) + "\nonSignal", {
   callAttemptRef: { current: 1 }, callIdRef, iceQueueRef, pendingOfferRef,
   isCallerRef: { current: false }, answeringRef: { current: false }, callActiveRef: { current: false },
   acceptedRef: { current: false }, incomingRoutesRef: { current: null },
-  pcRef: { current: null }, RTCIceCandidate: function (candidate) { Object.assign(this, candidate); },
+  pcRef: signalingPeerRef, isCandidateForDescription, RTCIceCandidate: function (candidate) { Object.assign(this, candidate); },
   cleanupCall() { cleanups++; callIdRef.current = null; },
   loadCallIceConfig: async () => null,
   setIncoming: call => rings.push(call), setRemoteName() {}, setCallType() {}, console,
@@ -42,6 +44,27 @@ await onSignal({ type: "hangup", callId: "incoming-call" });
 assert.equal(cleanups, 1);
 await onSignal({ type: "hangup" });
 assert.equal(cleanups, 2, "unscoped legacy and room-policy hangups still work");
+
+await onSignal({ type: "call", callId: "restart-test", callType: "audio" });
+const added = [];
+const signalingPeer = {
+  remoteDescription: { sdp: "a=ice-ufrag:old" },
+  addIceCandidate: async candidate => added.push(candidate.usernameFragment),
+};
+signalingPeerRef.current = signalingPeer;
+await onSignal({ type: "ice", callId: "restart-test", candidate: { usernameFragment: "next" } });
+assert.equal(added.length, 0, "a restart candidate must wait for its SDP");
+const flushStart = source.indexOf("  const flushRemoteIce =");
+const flushEnd = source.indexOf("  const handleOffer =", flushStart);
+const flushRemoteIce = runInNewContext(source.slice(flushStart, flushEnd) + "\nflushRemoteIce", {
+  pcRef: signalingPeerRef, iceQueueRef, isCandidateForDescription, console,
+});
+await flushRemoteIce(signalingPeer);
+assert.equal(added.length, 0);
+signalingPeer.remoteDescription = { sdp: "a=ice-ufrag:next" };
+await flushRemoteIce(signalingPeer);
+assert.deepEqual(added, ["next"]);
+assert.equal(iceQueueRef.current.length, 0);
 
 const repairStart = source.indexOf("  const repairMicrophone = async");
 const repairEnd = source.indexOf("  const cleanupCall =", repairStart);
