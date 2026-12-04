@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getEmojiOnly, getReactionEmoji } from "./chatReactions.js";
 import { subscribeToReactionFeedback } from "./reactionFeedback.js";
 
-const rosePhrase = /\b(?:love\s+you|lv\s+u)\b/i;
+const rosePhrase = /\b(?:love\s+you|(?:love|luv|lv)\s+u)\b/i;
 const roseDuration = 6000;
 
 export default function FloatingReactions({ channel }) {

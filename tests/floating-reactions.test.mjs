@@ -112,8 +112,11 @@ assert.equal(render().props.children.length, 4, "reaction bursts have a bounded 
 send("not-a-phrase", "glove you and LV USA");
 assert.equal(rose(), false);
 for (const [id, phrase] of [
-  ["full", "I love you"],
+  ["full", "I LOVE YOU"],
   ["short", "Love you!"],
+  ["love-u", "love u"],
+  ["luv-u", "Luv u"],
+  ["mixed-case", "lUv U!"],
   ["abbreviated", "Good night, LV u ❤️"],
 ]) {
   send(id, phrase);
