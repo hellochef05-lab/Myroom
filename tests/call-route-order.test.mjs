@@ -11,9 +11,9 @@ const run=vm.runInNewContext(source.slice(begin,end)+'\nstartOfferFlow',{
  callAttemptRef:{current:0},offerPreparationRef:{current:null},offerPreparedRef:{current:false},pcRef:{current:pc},activeCallTypeRef:{current:null},
  ensureCallRoomReady:async()=>true,startLocalMedia:async()=>steps.push('media'),
  prepareCallRoutes:async()=>{await routeReady;steps.push('routes');},applyCallBandwidthLimits:async()=>steps.push('limits'),
- socketRef:{current:{emit(){steps.push('signal');}}},roomId:'test',myName:'Test',
+ emitCallSignal(){steps.push('signal');},myName:'Test',
 });
 const pending=run('audio');await new Promise(resolve=>setTimeout(resolve,0));
 assert.deepEqual(steps,['media']);release();await pending;
-assert.deepEqual(steps,['media','routes','offer','description','limits','signal']);
+assert.deepEqual(steps,['media','routes','offer','description','signal','limits']);
 console.log('Call route ordering passed: no offer/signaling before routes, media starts concurrently.');

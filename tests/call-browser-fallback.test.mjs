@@ -3,8 +3,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { callTransports, callFailureMessage } from '../src/callSignaling.js';
 
-assert.deepEqual(callTransports('Mozilla Android Instagram 410'), ['polling', 'websocket']);
-assert.deepEqual(callTransports('Chrome'), ['websocket', 'polling']);
+assert.deepEqual(callTransports(), ['polling', 'websocket']);
 assert.match(callFailureMessage({ name: 'NotAllowedError' }, 'Instagram'), /Open Sayup in Chrome or Safari/);
 assert.match(callFailureMessage({ name: 'NotAllowedError' }, 'Chrome'), /Allow microphone/);
 
@@ -18,7 +17,7 @@ function attempt(peer, cancelled = false) {
   const schedule = vm.runInNewContext(app.slice(start, end) + '\narmCallSetupDeadline', {
     setTimeout(fn, ms) { timeout = fn; deadline = ms; return 1; },
     callSetupTimerRef: { current: null }, callAttemptRef, pcRef: { current: peer },
-    socketRef: { current: { emit(_event, { data }) { assert.equal(data.type, 'hangup'); signals++; } } },
+    emitCallSignal(data) { assert.equal(data.type, 'hangup'); signals++; },
     roomId: 'room', cleanupCall() { cleaned++; },
     window: { alert: message => alerts.push(message) }, navigator: { userAgent: 'Instagram' }, callFailureMessage,
   });
@@ -35,4 +34,4 @@ assert.match(failed.alerts[0], /Open Sayup in Chrome or Safari/);
 assert.equal(attempt({ connectionState: 'connected' }).signals, 0);
 assert.equal(attempt({ iceConnectionState: 'completed' }).signals, 0);
 assert.equal(attempt({ connectionState: 'connecting' }, true).signals, 0);
-console.log('Browser call recovery passed: Instagram transport preference, permission guidance and call-setup deadline.');
+console.log('Browser call recovery passed: HTTPS-first signaling, permission guidance and call-setup deadline.');

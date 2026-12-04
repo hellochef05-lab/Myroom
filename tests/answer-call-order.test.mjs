@@ -26,7 +26,7 @@ function setup() {
     callAttemptRef: { current: 0 }, answeringRef: { current: false }, acceptedRef: { current: false },
     incomingRoutesRef: { current: warmed }, answerPreparedPeerRef: { current: null },
     pcRef: { current: pc }, pendingOfferRef: { current: savedOffer }, iceQueueRef: { current: [] },
-    socketRef: { current: { emit(_name, { data }) { events.push(data.type); } } },
+    emitCallSignal(data) { events.push(data.type); },
     startLocalMedia() { events.push('media'); return new Promise(resolve => { finishMedia = resolve; }); },
     prepareCallRoutes(peer, lookup) {
       assert.equal(peer, pc); assert.equal(lookup, warmed);

@@ -6,7 +6,7 @@ import { ensureChannelWatched, createChatConnectionRecovery } from "./chatConnec
 import { RoomPresenceProvider, useRoomPresenceMembers } from "./roomPresenceContext.js";
 import { presenceSummary } from "./useRoomPresence.js";
 import { createOutboxFlusher, createDraftSafeSubmit } from "./messageOutbox.js";
-import { createRoomJoiner, callTransports, callFailureMessage, CALL_SIGNAL_ACK_TIMEOUT_MS } from "./callSignaling.js";
+import { createRoomJoiner, callTransports, callFailureMessage, newCallId, CALL_SIGNAL_ACK_TIMEOUT_MS } from "./callSignaling.js";
 import { createIceConfigLoader, callVideoConstraints, applyCallBandwidthLimits } from "./callNetwork.js";
 import { getChatViewportGeometry, preserveChatScrollOnResize } from "./chatViewport.js";
 import { chatReactions, getMessageTextWithRose, getReactionEmoji, quickChatReactions } from "./chatReactions.js";
@@ -1819,6 +1819,7 @@ function WebRTCCall({
   const socketRef = useRef(null);
   const roomJoinerRef = useRef(null);
   const callAttemptRef = useRef(0);
+  const callIdRef = useRef(null);
   const offerPreparationRef = useRef(null);
   const pcRef = useRef(null);
   const localStreamRef = useRef(null);
@@ -1926,6 +1927,11 @@ function WebRTCCall({
   const ensureCallRoomReady = () =>
     roomJoinerRef.current?.ensure() || Promise.resolve(false);
 
+  const emitCallSignal = (data) => {
+    const callId = callIdRef.current;
+    socketRef.current?.emit("signal", { roomId, data: callId ? { ...data, callId } : data });
+  };
+
   useEffect(() => {
     let cancelled = false;
 
@@ -1986,6 +1992,7 @@ function WebRTCCall({
     } else {
       pc.addTrack(audioTrack, audioStream);
     }
+    if (pcRef.current !== pc) return false;
 
     const currentStream = localStreamRef.current;
     if (currentStream) {
@@ -2030,13 +2037,15 @@ function WebRTCCall({
 
     audioRepairInFlightRef.current = true;
     lastAudioRepairAtRef.current = now;
+    let micStream;
 
     try {
       console.warn(`Repairing microphone (${reason})`);
-      const micStream = await navigator.mediaDevices.getUserMedia({
+      micStream = await navigator.mediaDevices.getUserMedia({
         audio: preferredAudioConstraints,
         video: false,
       });
+      if (pcRef.current !== pc) return false;
       const micTrack = micStream.getAudioTracks()[0];
       if (!micTrack) throw new Error("No microphone track returned");
 
@@ -2055,22 +2064,25 @@ function WebRTCCall({
         }
       };
 
-      await replaceLocalAudioTrack(micTrack, micStream);
+      if (!await replaceLocalAudioTrack(micTrack, micStream)) return false;
       lastAudioBytesSentRef.current = null;
       stagnantAudioChecksRef.current = 0;
       setConnectionMessage("");
       return true;
     } catch (err) {
+      if (pcRef.current !== pc) return false;
       console.error("Microphone repair failed:", err);
       setConnectionMessage("Microphone reconnecting...");
       return false;
     } finally {
-      audioRepairInFlightRef.current = false;
+      if (pcRef.current === pc) audioRepairInFlightRef.current = false;
+      else micStream?.getTracks().forEach((track) => track.stop());
     }
   };
 
   const cleanupCall = () => {
     callAttemptRef.current += 1;
+    callIdRef.current = null;
     fastRecoveryUsedRef.current = false;
     clearTimeout(callSetupTimerRef.current);
     callSetupTimerRef.current = null;
@@ -2087,6 +2099,8 @@ function WebRTCCall({
 
     callActiveRef.current = false;
     userMutedRef.current = false;
+    audioRepairInFlightRef.current = false;
+    lastAudioRepairAtRef.current = 0;
     audioUnlockedRef.current = false;
     setAudioPlaybackBlocked(false);
     if (audioContextRef.current) {
@@ -2163,7 +2177,7 @@ function WebRTCCall({
       if (callAttemptRef.current !== attemptId) return;
       const pc = pcRef.current;
       if (pc?.connectionState === "connected" || ["connected", "completed"].includes(pc?.iceConnectionState)) return;
-      socketRef.current?.emit("signal", { roomId, data: { type: "hangup" } });
+      emitCallSignal({ type: "hangup" });
       cleanupCall();
       window.alert(callFailureMessage(null, navigator.userAgent));
     }, 30000);
@@ -2195,8 +2209,8 @@ function WebRTCCall({
 
   const restartIceAndRenegotiate = async (reason = "network-change") => {
     const pc = pcRef.current;
-    const socket = socketRef.current;
-    if (!pc || !socket || pc.signalingState === "closed") return false;
+    if (!pc || !socketRef.current || pc.signalingState === "closed") return false;
+    if (isCallerRef.current && pc.signalingState !== "stable") return false;
 
     const now = Date.now();
     if (
@@ -2210,14 +2224,9 @@ function WebRTCCall({
     fastRecoveryUsedRef.current = true;
 
     if (!isCallerRef.current) {
-      socket.emit("signal", {
-        roomId,
-        data: { type: "ice-restart-request", reason },
-      });
+      emitCallSignal({ type: "ice-restart-request", reason });
       return true;
     }
-
-    if (pc.signalingState !== "stable") return false;
 
     iceRestartInFlightRef.current = true;
     setConnectionMessage(
@@ -2237,26 +2246,18 @@ function WebRTCCall({
         offerToReceiveVideo: nextCallType === "video",
       });
       await pc.setLocalDescription(offer);
-      await applyCallBandwidthLimits(pc);
-
-      socket.emit("signal", {
-        roomId,
-        data: {
-          type: "offer",
-          offer,
-          callType: nextCallType,
-          from: myName,
-          iceRestart: true,
-        },
-      });
+      if (pcRef.current !== pc || pc.signalingState === "closed") return false;
+      emitCallSignal({ type: "offer", offer, callType: nextCallType, from: myName, iceRestart: true });
+      void applyCallBandwidthLimits(pc).catch(() => {});
       armConnectionRecovery("restart-timeout");
       return true;
     } catch (err) {
+      if (pcRef.current !== pc) return false;
       console.error("ICE renegotiation failed:", err);
       setConnectionMessage("Call network blocked — retrying…");
       return false;
     } finally {
-      iceRestartInFlightRef.current = false;
+      if (pcRef.current === pc) iceRestartInFlightRef.current = false;
     }
   };
 
@@ -2280,17 +2281,14 @@ function WebRTCCall({
     };
 
     pc.onicecandidate = (event) => {
-      if (!event.candidate) return;
+      if (pcRef.current !== pc || !event.candidate) return;
       localIceCandidatesRef.current.push(event.candidate.toJSON());
 
       if (event.candidate.type === "relay") {
         relayCandidateSeenRef.current = true;
       }
 
-      socketRef.current?.emit("signal", {
-        roomId,
-        data: { type: "ice", candidate: event.candidate },
-      });
+      emitCallSignal({ type: "ice", candidate: event.candidate });
     };
 
     pc.onconnectionstatechange = () => {
@@ -2475,21 +2473,22 @@ function WebRTCCall({
     if (answerPreparedPeerRef.current !== pc || data.iceRestart) {
       await Promise.all([startLocalMedia(nextCallType), prepareCallRoutes(pc)]);
     }
+    if (pcRef.current !== pc || pc.signalingState === "closed") return;
     await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+    if (pcRef.current !== pc || pc.signalingState === "closed") return;
 
-    for (const candidate of iceQueueRef.current) {
+    const queuedCandidates = iceQueueRef.current;
+    iceQueueRef.current = [];
+    for (const candidate of queuedCandidates) {
       await pc.addIceCandidate(candidate).catch(console.warn);
     }
-    iceQueueRef.current = [];
+    if (pcRef.current !== pc || pc.signalingState === "closed") return;
 
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     if (pcRef.current !== pc || pc.signalingState === "closed") return;
 
-    socketRef.current?.emit("signal", {
-      roomId,
-      data: { type: "answer", answer },
-    });
+    emitCallSignal({ type: "answer", answer });
     void applyCallBandwidthLimits(pc).catch(() => {});
 
     callActiveRef.current = true;
@@ -2531,21 +2530,14 @@ function WebRTCCall({
 
       try {
         await pc.setLocalDescription(offer);
-        await applyCallBandwidthLimits(pc);
+        if (callAttemptRef.current !== attemptId || pcRef.current !== pc) throw new Error("Call cancelled");
         offerPreparedRef.current = true;
 
-        socketRef.current?.emit("signal", {
-          roomId,
-          data: {
-            type: "offer",
-            offer,
-            callType: type,
-            from: myName,
-          },
-        });
+        emitCallSignal({ type: "offer", offer, callType: type, from: myName });
+        void applyCallBandwidthLimits(pc).catch(() => {});
         return true;
       } catch (err) {
-        offerPreparedRef.current = false;
+        if (callAttemptRef.current === attemptId) offerPreparedRef.current = false;
         throw err;
       }
 
@@ -2560,7 +2552,7 @@ function WebRTCCall({
 
   useEffect(() => {
     const s = io(API_BASE, {
-      transports: callTransports(navigator.userAgent),
+      transports: callTransports(),
       tryAllTransports: true,
       reconnection: true,
       reconnectionAttempts: Infinity,
@@ -2613,7 +2605,13 @@ function WebRTCCall({
       const attemptId = callAttemptRef.current;
       try {
         if (data.type === "call") {
-          if (answeringRef.current || callActiveRef.current) return;
+          if (isCallerRef.current || answeringRef.current || callActiveRef.current) return;
+          const incomingCallId = data.callId || "";
+          if (callIdRef.current !== incomingCallId) {
+            pendingOfferRef.current = null;
+            iceQueueRef.current = [];
+          }
+          callIdRef.current = incomingCallId;
           incomingRoutesRef.current ??= loadCallIceConfig().catch(() => null);
           setIncoming({
             callType: data.callType,
@@ -2624,6 +2622,13 @@ function WebRTCCall({
           return;
         }
 
+        // The server and older clients may still send an untagged hangup.
+        if (data.type === "hangup" && !data.callId) {
+          cleanupCall();
+          return;
+        }
+        if (callIdRef.current === null || (data.callId && data.callId !== callIdRef.current)) return;
+
         if (data.type === "accept") {
           if (isCallerRef.current) {
             acceptedRef.current = true;
@@ -2633,26 +2638,15 @@ function WebRTCCall({
             } else if (!data.offerReady) {
               const preparedOffer = pcRef.current?.localDescription;
               if (preparedOffer?.type === "offer") {
-                socketRef.current?.emit("signal", {
-                  roomId,
-                  data: {
-                    type: "offer",
-                    offer: preparedOffer,
-                    callType: data.callType || "audio",
-                    from: myName,
-                  },
-                });
+                emitCallSignal({ type: "offer", offer: preparedOffer, callType: data.callType || "audio", from: myName });
                 // A peer who joined after ringing missed the trickled ICE
                 // candidates. Replay them with the cached offer immediately.
                 for (const candidate of localIceCandidatesRef.current) {
-                  socketRef.current?.emit("signal", {
-                    roomId,
-                    data: { type: "ice", candidate },
-                  });
+                  emitCallSignal({ type: "ice", candidate });
                 }
               }
             }
-            setConnectionMessage("Connecting…");
+            if (callAttemptRef.current === attemptId) setConnectionMessage("Connecting…");
           }
           return;
         }
@@ -2679,11 +2673,13 @@ function WebRTCCall({
           if (!pc) return;
 
           await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+          if (pcRef.current !== pc || pc.signalingState === "closed") return;
 
-          for (const candidate of iceQueueRef.current) {
+          const queuedCandidates = iceQueueRef.current;
+          iceQueueRef.current = [];
+          for (const candidate of queuedCandidates) {
             await pc.addIceCandidate(candidate).catch(console.warn);
           }
-          iceQueueRef.current = [];
 
           if (pcRef.current !== pc || pc.signalingState === "closed") return;
           armConnectionRecovery("initial-connect-timeout");
@@ -2711,7 +2707,7 @@ function WebRTCCall({
         if (callAttemptRef.current !== attemptId) return;
         console.error("Signal error:", err);
         if ((data.type === "accept" || data.type === "offer") && !data.iceRestart) {
-          s.emit("signal", { roomId, data: { type: "hangup" } });
+          emitCallSignal({ type: "hangup" });
           cleanupCall();
           window.alert(callFailureMessage(err, navigator.userAgent));
         }
@@ -2862,9 +2858,10 @@ function WebRTCCall({
       return;
     }
 
-    if (!callsEnabled || inCall) return;
+    if (!callsEnabled || inCall || isCallerRef.current) return;
 
     cleanupCall();
+    callIdRef.current = newCallId();
     const attemptId = callAttemptRef.current;
     const isCurrentAttempt = () => callAttemptRef.current === attemptId;
     unlockRemoteAudio({ fromUserGesture: true }).catch(() => {});
@@ -2904,6 +2901,7 @@ function WebRTCCall({
               roomId,
               data: {
                 type: "call",
+                callId: callIdRef.current,
                 callType: type,
                 from: myName,
               },
@@ -2948,6 +2946,10 @@ function WebRTCCall({
           );
           await wait(700 + attempt * 300);
           if (!isCurrentAttempt()) return;
+          if (attempt === 0 && !result.ok && socketRef.current?.connected) {
+            // Rejoin when the socket still looks connected but nothing is acknowledged.
+            socketRef.current.disconnect();
+          }
           await ensureCallRoomReady();
         }
       }
@@ -2988,10 +2990,7 @@ function WebRTCCall({
       const accept = ensureCallRoomReady().then(roomReady => {
         if (callAttemptRef.current !== attemptId) return;
         if (!roomReady) throw new Error("Call signaling room is unavailable");
-        socketRef.current?.emit("signal", {
-          roomId,
-          data: { type: "accept", callType: type, offerReady: Boolean(pendingOfferRef.current) },
-        });
+        emitCallSignal({ type: "accept", callType: type, offerReady: Boolean(pendingOfferRef.current) });
       });
       await Promise.all([mediaReady, routesReady, accept]);
       if (callAttemptRef.current !== attemptId || pcRef.current !== pc) return;
@@ -3004,25 +3003,19 @@ function WebRTCCall({
     } catch (err) {
       if (callAttemptRef.current !== attemptId) return;
       console.error("answerCall failed", err);
-      socketRef.current?.emit("signal", { roomId, data: { type: "hangup" } });
+      emitCallSignal({ type: "hangup" });
       cleanupCall();
       window.alert(callFailureMessage(err, navigator.userAgent));
     }
   };
 
   const declineCall = () => {
-    socketRef.current?.emit("signal", {
-      roomId,
-      data: { type: "hangup" },
-    });
+    emitCallSignal({ type: "hangup" });
     cleanupCall();
   };
 
   const hangup = () => {
-    socketRef.current?.emit("signal", {
-      roomId,
-      data: { type: "hangup" },
-    });
+    emitCallSignal({ type: "hangup" });
     cleanupCall();
   };
 
