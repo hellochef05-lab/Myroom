@@ -24,7 +24,7 @@ export function useRoomPresence({ apiBase, accessKey, deviceId, roomId, name, cl
     if (!roomId || !client) return undefined;
     let stopped = false;
     let sequence = 0;
-    let lastSuccess = 0;
+    let expiryTimer;
     let appliedSequence = 0;
     let connected = Boolean(client.wsFallback?.isHealthy?.() || client.wsConnection?.isHealthy !== false);
     const sessionId = crypto.randomUUID?.() || '10000000-1000-4000-8000-100000000000'.replace(/[018]/g,
@@ -39,23 +39,29 @@ export function useRoomPresence({ apiBase, accessKey, deviceId, roomId, name, cl
       if (stopped) return;
       const ids = memberIds();
       const now = Date.now();
-      const recorded = now - lastSuccess < PRESENCE_MAX_AGE
-        ? recordedMembers.filter(member => !channel || ids.has(member.userId)) : [];
-      const live = [...liveMembers.values()].filter(member => ids.has(member.userId)).map(member =>
-        member.isOnline && now - member.confirmedAt >= PRESENCE_MAX_AGE
-          ? { ...member, isOnline: undefined, onlineSince: null }
-          : member,
-      );
+      let nextExpiry = Infinity;
+      const recorded = recordedMembers
+        .filter(member => !channel || ids.has(member.userId))
+        .map(({ expiresAt, ...member }) => {
+          if (!member.isOnline) return member;
+          if (expiresAt <= now) return { ...member, isOnline: undefined, onlineSince: null };
+          nextExpiry = Math.min(nextExpiry, expiresAt);
+          return member;
+        });
+      const live = [...liveMembers.values()].filter(member => ids.has(member.userId));
       setSnapshot({ roomId, members: mergeRoomPresence(live, recorded) });
+      clearTimeout(expiryTimer);
+      if (Number.isFinite(nextExpiry)) {
+        expiryTimer = setTimeout(publish, nextExpiry - now);
+        expiryTimer?.unref?.();
+      }
     };
-    const applyUser = (user, eventTime) => {
+    const applyUser = (user) => {
       if (!user?.id || !memberIds().has(user.id) || typeof user.online !== 'boolean') return;
       const previous = liveMembers.get(user.id);
       liveMembers.set(user.id, {
         userId: user.id, name: user.name || previous?.name || 'Room member',
         isOnline: user.online,
-        confirmedAt: Date.now(),
-        onlineSince: user.online ? previous?.isOnline ? previous.onlineSince : eventTime || null : null,
         lastSeenAt: user.last_active || previous?.lastSeenAt || null,
       });
     };
@@ -98,10 +104,6 @@ export function useRoomPresence({ apiBase, accessKey, deviceId, roomId, name, cl
     const send = async (leaving = false) => {
       if (!accessKey || !deviceId) return;
       const online = !leaving && !document.hidden && navigator.onLine && connected;
-      if (!stopped && lastSuccess && Date.now() - lastSuccess >= PRESENCE_MAX_AGE) {
-        recordedMembers = [];
-        publish();
-      }
       const reportSequence = ++sequence;
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 10000);
@@ -117,16 +119,18 @@ export function useRoomPresence({ apiBase, accessKey, deviceId, roomId, name, cl
         const data = await response.json();
         if (!stopped && !leaving && reportSequence > appliedSequence) {
           appliedSequence = reportSequence;
-          lastSuccess = Date.now();
-          recordedMembers = data.members || [];
+          const now = Date.now();
+          recordedMembers = (data.members || []).map(member => {
+            const lastSeen = Date.parse(member.lastSeenAt);
+            return {
+              ...member,
+              expiresAt: Math.min(now, Number.isFinite(lastSeen) ? lastSeen : now) + PRESENCE_MAX_AGE,
+            };
+          });
           publish();
         }
       } catch {
-        // Never keep displaying an old green status through an outage.
-        if (!stopped && Date.now() - lastSuccess >= PRESENCE_MAX_AGE) {
-          recordedMembers = [];
-          publish();
-        }
+        // A failed request does not extend anyone's room heartbeat.
       } finally { clearTimeout(timeout); }
     };
     const refresh = () => { void send(); };
@@ -140,7 +144,7 @@ export function useRoomPresence({ apiBase, accessKey, deviceId, roomId, name, cl
     const liveSubscription = client.on('user.presence.changed', event => {
       if (!connected || !memberIds().has(event.user?.id)) return;
       revisions.set(event.user?.id, ++revision);
-      applyUser(event.user, event.created_at);
+      applyUser(event.user);
       publish();
       refresh();
     });
@@ -158,7 +162,7 @@ export function useRoomPresence({ apiBase, accessKey, deviceId, roomId, name, cl
     window.addEventListener('online', resumeLive);
     void refreshLive();
     refresh();
-    const timer = setInterval(() => { publish(); refresh(); }, 15000);
+    const timer = setInterval(refresh, 15000);
     document.addEventListener('visibilitychange', refresh);
     window.addEventListener('pagehide', leave);
     window.addEventListener('pageshow', refresh);
@@ -168,6 +172,7 @@ export function useRoomPresence({ apiBase, accessKey, deviceId, roomId, name, cl
       stopped = true;
       leave();
       clearInterval(timer);
+      clearTimeout(expiryTimer);
       clearTimeout(liveRetry);
       subscription.unsubscribe();
       liveSubscription.unsubscribe();
