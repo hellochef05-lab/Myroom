@@ -3436,19 +3436,19 @@ function MyMessage(props) {
     const quoteMessage = () => {
       messageComposer.setQuotedMessage(message);
       setActionsOpen(false);
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          const textarea = document.querySelector(
-            ".private-room-chat-shell .str-chat__textarea__textarea"
-          );
-          if (!textarea) return;
-          try {
-            textarea.focus({ preventScroll: true });
-          } catch {
-            textarea.focus();
-          }
-        });
-      });
+      const bubble = messageBubbleRef.current;
+      const thread = bubble?.closest(".str-chat__thread");
+      const composer = thread || bubble?.closest(".private-room-chat-shell")
+        ?.querySelector(".private-room-message-composer");
+      const textarea = composer?.querySelector("textarea:not([disabled]):not([readonly])");
+      if (!textarea) return;
+
+      // iOS needs focus during the reply gesture to open the keyboard.
+      try {
+        textarea.focus({ preventScroll: true });
+      } catch {
+        textarea.focus();
+      }
     };
 
     const openQuotedMessage = (event) => {

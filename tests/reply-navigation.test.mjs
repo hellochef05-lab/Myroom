@@ -74,3 +74,46 @@ assert.deepEqual(
   completeSwipe({ x: 180, y: 103, moves: [[102, 125], [180, 103]] }),
   { ripple: undefined, replies: 0, transforms: [] },
 );
+
+const quoteAction = app.match(/const quoteMessage = ([\s\S]+?);\n\n    const openQuotedMessage/)[1];
+function selectReply({ inThread = false, hasTextarea = true } = {}) {
+  const steps = [];
+  const original = { id: "reply-target" };
+  const composer = {
+    querySelector(selector) {
+      assert.equal(selector, "textarea:not([disabled]):not([readonly])");
+      if (hasTextarea) return {
+        focus(options) {
+          assert.equal(options.preventScroll, true);
+          steps.push(inThread ? "focus thread" : "focus room");
+        },
+      };
+    },
+  };
+  const runReply = runInNewContext(quoteAction, {
+    message: original,
+    messageComposer: {
+      setQuotedMessage(message) {
+        assert.equal(message, original);
+        steps.push("quote");
+      },
+    },
+    setActionsOpen: (open) => { assert.equal(open, false); steps.push("close actions"); },
+    messageBubbleRef: {
+      current: {
+        closest(selector) {
+          if (selector === ".str-chat__thread") return inThread ? composer : null;
+          assert.equal(selector, ".private-room-chat-shell");
+          assert.equal(inThread, false);
+          return { querySelector: () => composer };
+        },
+      },
+    },
+  });
+  runReply();
+  return steps;
+}
+
+assert.deepEqual(selectReply(), ["quote", "close actions", "focus room"], "focus must happen synchronously during the reply gesture");
+assert.deepEqual(selectReply({ inThread: true }), ["quote", "close actions", "focus thread"]);
+assert.deepEqual(selectReply({ hasTextarea: false }), ["quote", "close actions"]);
