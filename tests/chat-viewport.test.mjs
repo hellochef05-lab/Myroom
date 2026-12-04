@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { getChatViewportGeometry as geometry } from '../src/chatViewport.js';
+import { getChatViewportGeometry as geometry, preserveChatScrollOnResize } from '../src/chatViewport.js';
 // Keyboard closed -> open and panned -> closed again. A stale layout height
 // must not cap the restored visual viewport, and panning must retain height.
 assert.deepEqual(geometry({height:844,offsetTop:0},844),{height:844,top:0});
@@ -21,6 +21,11 @@ const start = app.indexOf('function SyncChatViewport(');
 const end = app.indexOf('function HiddenBottomIndicator(', start);
 const surface = () => new EventTarget();
 const values = new Map();
+const list = {
+  scrollHeight: 2400,
+  scrollTop: 1556,
+  get clientHeight() { return Number.parseInt(values.get('--private-room-visible-height')) || 844; },
+};
 const viewport = Object.assign(surface(), { height: 844, offsetTop: 0 });
 const window = Object.assign(surface(), { visualViewport: viewport, innerHeight: 844 });
 const document = Object.assign(surface(), {
@@ -35,13 +40,14 @@ const frames = [];
 const SyncChatViewport = runInNewContext(app.slice(start, end) + '\nSyncChatViewport', {
   useLayoutEffect: callback => { effect = callback; },
   getChatViewportGeometry: geometry,
+  preserveChatScrollOnResize,
   requestAnimationFrame: callback => frames.push(callback),
   cancelAnimationFrame() {},
   window,
   document,
 });
 const flushFrames = () => { while (frames.length) frames.shift()(); };
-SyncChatViewport({ channelId: 'room' });
+SyncChatViewport({ channelId: 'room', listHostRef: { current: { querySelector: () => list } } });
 const cleanup = effect();
 viewport.height = 500;
 viewport.offsetTop = 220;
@@ -49,12 +55,28 @@ viewport.dispatchEvent(new Event('resize'));
 flushFrames();
 assert.equal(values.get('--private-room-visible-height'), '500px');
 assert.equal(values.get('--private-room-viewport-top'), '220px');
+assert.equal(list.scrollTop, 1900, 'keyboard opening keeps the latest message visible in the viewport write');
+viewport.height = 460;
+viewport.dispatchEvent(new Event('resize'));
+flushFrames();
+assert.equal(list.scrollTop, 1940, 'intermediate keyboard frames retain the bottom anchor');
+list.scrollTop = 800;
 viewport.height = 844;
 viewport.offsetTop = 0;
 window.dispatchEvent(new Event('pageshow'));
 flushFrames();
 assert.equal(values.get('--private-room-visible-height'), '844px', 'reopening the app restores the frame without a resize event');
 assert.equal(values.get('--private-room-viewport-top'), '0px');
+assert.equal(list.scrollTop, 800, 'keyboard dismissal keeps the reader at the same place in history');
+viewport.height = 480;
+viewport.dispatchEvent(new Event('resize'));
+flushFrames();
+assert.equal(list.scrollTop, 800, 'opening the keyboard in history does not pull the reader to the bottom');
+list.scrollTop = list.scrollHeight - list.clientHeight;
+viewport.height = 844;
+viewport.dispatchEvent(new Event('resize'));
+flushFrames();
+assert.equal(list.scrollTop, 1556, 'closing the keyboard at latest keeps the bottom anchored');
 viewport.height = 800;
 document.dispatchEvent(new Event('visibilitychange'));
 flushFrames();

@@ -8,7 +8,7 @@ import { presenceSummary } from "./useRoomPresence.js";
 import { createOutboxFlusher, createDraftSafeSubmit } from "./messageOutbox.js";
 import { createRoomJoiner, callTransports, callFailureMessage, CALL_SIGNAL_ACK_TIMEOUT_MS } from "./callSignaling.js";
 import { createIceConfigLoader, callVideoConstraints, applyCallBandwidthLimits } from "./callNetwork.js";
-import { getChatViewportGeometry } from "./chatViewport.js";
+import { getChatViewportGeometry, preserveChatScrollOnResize } from "./chatViewport.js";
 import { chatReactions, getReactionEmoji, quickChatReactions } from "./chatReactions.js";
 import FloatingReactions from "./FloatingReactions.jsx";
 import { showLocalReaction } from "./reactionFeedback.js";
@@ -235,7 +235,7 @@ function WhatsAppQuotedMessagePreview() {
   );
 }
 
-function SyncChatViewport({ channelId }) {
+function SyncChatViewport({ channelId, listHostRef }) {
   useLayoutEffect(() => {
     if (!channelId) return undefined;
 
@@ -255,19 +255,22 @@ function SyncChatViewport({ channelId }) {
         viewport,
         window.innerHeight,
       );
-      root.style.setProperty("--private-room-viewport-top", `${top}px`);
-      if (measuredHeight !== null) {
-        root.style.setProperty(
-          "--private-room-visible-height",
-          `${Math.round(measuredHeight * 100) / 100}px`,
-        );
-      }
+      const list = listHostRef?.current?.querySelector(".str-chat__list");
+      preserveChatScrollOnResize(list, () => {
+        root.style.setProperty("--private-room-viewport-top", `${top}px`);
+        if (measuredHeight !== null) {
+          root.style.setProperty(
+            "--private-room-visible-height",
+            `${Math.round(measuredHeight * 100) / 100}px`,
+          );
+        }
 
-      root.style.setProperty(
-        "--private-room-composer-bottom",
-        focused ? "0px" : "max(7px, env(safe-area-inset-bottom))",
-      );
-      root.classList.toggle("private-room-keyboard-open", focused);
+        root.style.setProperty(
+          "--private-room-composer-bottom",
+          focused ? "0px" : "max(7px, env(safe-area-inset-bottom))",
+        );
+        root.classList.toggle("private-room-keyboard-open", focused);
+      });
     };
 
     const scheduleViewportWrite = () => {
@@ -319,7 +322,7 @@ function SyncChatViewport({ channelId }) {
       root.style.removeProperty("--private-room-composer-bottom");
       root.classList.remove("private-room-keyboard-open");
     };
-  }, [channelId]);
+  }, [channelId, listHostRef]);
 
   return null;
 }
@@ -350,8 +353,8 @@ function LatestMessageList({ channelId }) {
   useLayoutEffect(() => {
     if (!channel?.initialized || loading || initialPositionReady) return undefined;
 
-    // Position once when opening the room. Later incoming messages may follow
-    // only when already at latest; keyboard and receipt updates never move it.
+    // Position once when opening the room. The viewport sync keeps the current
+    // position on keyboard changes; ordinary message updates follow only at latest.
     let revealFrame = 0;
     let positionFrame = 0;
     let attempts = 0;
@@ -487,6 +490,7 @@ function LatestMessageList({ channelId }) {
         finishUserScroll();
       }}
     >
+      <SyncChatViewport channelId={channelId} listHostRef={listHostRef} />
       <MessageList
         hasMore={historyPaginationEnabled && hasMore}
         hasMoreNewer={historyPaginationEnabled && hasMoreNewer}
@@ -6452,7 +6456,6 @@ async function adminUpdateTicketStatus(requestId, status) {
               channel={channel}
               clientUserId={client.userID}
             >
-              <SyncChatViewport channelId={channel.cid} />
               <Window>
               <div
                 style={{

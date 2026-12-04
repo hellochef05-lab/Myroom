@@ -10,3 +10,26 @@ export function getChatViewportGeometry(viewport, fallbackHeight) {
     top,
   };
 }
+
+// Safari keeps the old scrollTop while its on-screen keyboard shrinks the list.
+// Capture the user's position before changing the frame, then restore it in
+// the same paint. Readers in history keep their top offset; only the bottom
+// edge follows the keyboard when the latest message was already in view.
+export function preserveChatScrollOnResize(list, resize) {
+  if (!list || list.clientHeight === 0) {
+    resize();
+    return;
+  }
+
+  const oldHeight = list.clientHeight;
+  const oldTop = list.scrollTop;
+  const oldBottom = Math.max(0, list.scrollHeight - oldHeight);
+  const atLatest = Math.abs(oldBottom - oldTop) <= 2;
+  resize();
+
+  const newHeight = list.clientHeight;
+  if (newHeight === oldHeight || newHeight === 0) return;
+  const newBottom = Math.max(0, list.scrollHeight - newHeight);
+  const target = atLatest ? newBottom : Math.max(0, Math.min(oldTop, newBottom));
+  if (Math.abs(list.scrollTop - target) > 0.5) list.scrollTop = target;
+}
