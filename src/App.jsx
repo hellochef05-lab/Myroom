@@ -9,7 +9,7 @@ import { createOutboxFlusher, createDraftSafeSubmit } from "./messageOutbox.js";
 import { createRoomJoiner, callTransports, callFailureMessage, CALL_SIGNAL_ACK_TIMEOUT_MS } from "./callSignaling.js";
 import { createIceConfigLoader, callVideoConstraints, applyCallBandwidthLimits } from "./callNetwork.js";
 import { getChatViewportGeometry, preserveChatScrollOnResize } from "./chatViewport.js";
-import { chatReactions, getReactionEmoji, quickChatReactions } from "./chatReactions.js";
+import { chatReactions, getMessageTextWithRose, getReactionEmoji, quickChatReactions } from "./chatReactions.js";
 import FloatingReactions from "./FloatingReactions.jsx";
 import { showLocalReaction } from "./reactionFeedback.js";
 import {
@@ -3777,7 +3777,7 @@ function MyMessage(props) {
                     whiteSpace: "pre-wrap",
                   }}
                 >
-                  {message.text}
+                  {getMessageTextWithRose(message.text)}
                 </div>
               )}
 

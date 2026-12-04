@@ -12,6 +12,16 @@ export const chatReactions = [
 
 export const quickChatReactions = chatReactions.filter(({ type }) => type !== "pray");
 
+export const roseEmoji = "🌹";
+
+export function hasLovePhrase(text) {
+  return typeof text === "string" && /\b(?:love\s+you|(?:love|luv|lv)\s+u)\b/i.test(text);
+}
+
+export function getMessageTextWithRose(text) {
+  return hasLovePhrase(text) && !text.includes(roseEmoji) ? `${text} ${roseEmoji}` : text;
+}
+
 export function getEmojiOnly(text) {
   const value = typeof text === "string" ? text.trim() : "";
   if (!value) return [];

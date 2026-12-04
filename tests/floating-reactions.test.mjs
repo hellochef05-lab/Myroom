@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { transformSync } from "esbuild";
 import { showLocalReaction, subscribeToReactionFeedback } from "../src/reactionFeedback.js";
-import { getEmojiOnly, getReactionEmoji, getReactionType, quickChatReactions } from "../src/chatReactions.js";
+import { getEmojiOnly, getMessageTextWithRose, getReactionEmoji, getReactionType, hasLovePhrase, quickChatReactions, roseEmoji } from "../src/chatReactions.js";
 
 const sourceUrl = new URL("../src/FloatingReactions.jsx", import.meta.url);
 const source = readFileSync(sourceUrl, "utf8");
@@ -26,7 +26,7 @@ const channel = {
 const element = (type, props, key) => ({ type, props, key });
 const imports = {
   "react/jsx-runtime": { Fragment: "fragment", jsx: element, jsxs: element },
-  "./chatReactions.js": { getEmojiOnly, getReactionEmoji },
+  "./chatReactions.js": { getEmojiOnly, getReactionEmoji, hasLovePhrase, roseEmoji },
   "./reactionFeedback.js": { subscribeToReactionFeedback },
   react: {
     useEffect: (effect) => effects.push(effect),
@@ -111,6 +111,8 @@ assert.equal(render().props.children.length, 4, "reaction bursts have a bounded 
 
 send("not-a-phrase", "glove you and LV USA");
 assert.equal(rose(), false);
+assert.equal(getMessageTextWithRose("glove you and LV USA"), "glove you and LV USA");
+assert.equal(getMessageTextWithRose("Love you 🌹"), "Love you 🌹", "an existing rose appears only once");
 for (const [id, phrase] of [
   ["full", "I LOVE YOU"],
   ["short", "Love you!"],
@@ -120,6 +122,7 @@ for (const [id, phrase] of [
   ["abbreviated", "Good night, LV u ❤️"],
 ]) {
   send(id, phrase);
+  assert.equal(getMessageTextWithRose(phrase), `${phrase} 🌹`, "the bubble and background recognize the same messages");
   assert.equal(rose().key, id);
   assert.equal(rose().props.children.props.children, "🌹");
   assert.equal(rose().props["aria-hidden"], "true");
