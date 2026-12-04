@@ -62,8 +62,12 @@ export function createRoomJoiner(socket, roomId, {
 
 export const CALL_SIGNAL_ACK_TIMEOUT_MS = 4000;
 
-export function callTransports(userAgent) {
-  return /Instagram/i.test(userAgent) ? ['polling', 'websocket'] : ['websocket', 'polling'];
+export function callTransports() {
+  return ['polling', 'websocket'];
+}
+
+export function newCallId() {
+  return crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
 }
 
 export function callFailureMessage(error, userAgent) {
