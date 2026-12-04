@@ -121,7 +121,7 @@ for (const [id, phrase] of [
 ]) {
   send(id, phrase);
   assert.equal(rose().key, id);
-  assert.equal(rose().props.children, "🌹");
+  assert.equal(rose().props.children.props.children, "🌹");
   assert.equal(rose().props["aria-hidden"], "true");
   assert.deepEqual(Array.from(timers.values(), (timer) => timer.delay), [6000]);
 }
@@ -132,6 +132,11 @@ const { callback } = timers.get(latestTimer);
 timers.delete(latestTimer);
 callback();
 assert.equal(rose(), false);
+document.hidden = true;
+send("background-room", "luv u");
+assert.equal(rose().key, "background-room", "a connected room receives roses even while its tab is hidden");
+assert.equal(render().props.children.length, 4, "a rose does not add a floating reaction");
+document.hidden = false;
 send("before-exit", "love you");
 dispose();
 assert.equal(listeners.size, 0, "leaving the room removes the subscription");

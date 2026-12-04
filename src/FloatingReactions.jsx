@@ -25,10 +25,10 @@ export default function FloatingReactions({ channel }) {
       if (emoji) animate([emoji]);
     });
     const messagesSubscription = channel.on("message.new", ({ message }) => {
-      if (!message || message.type !== "regular" || message.deleted_at || document.hidden) return;
+      if (!message || message.type !== "regular" || message.deleted_at) return;
       if (recentMessageIds.has(message.id)) return;
       const showRose = rosePhrase.test(message.text ?? "");
-      const emojis = message.attachments?.length ? [] : getEmojiOnly(message.text);
+      const emojis = document.hidden || message.attachments?.length ? [] : getEmojiOnly(message.text);
       if (!showRose && !emojis.length) return;
       recentMessageIds.add(message.id);
       if (recentMessageIds.size > 32) recentMessageIds.delete(recentMessageIds.values().next().value);
@@ -51,7 +51,7 @@ export default function FloatingReactions({ channel }) {
       {roseMessageId !== null && (
         <div className="sayup-chat-rose" aria-hidden="true" key={roseMessageId}
           style={{ animationDuration: `${roseDuration}ms` }}>
-          🌹
+          <span>🌹</span>
         </div>
       )}
       <div className="sayup-floating-reactions" aria-hidden="true">
