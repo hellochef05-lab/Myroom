@@ -12,7 +12,10 @@ const effects = [];
 const motion = { matches: false };
 const document = { hidden: false };
 const sequence = { current: 0 };
-let items = [];
+const state = [[], null];
+let hookIndex;
+let timerId = 0;
+const timers = new Map();
 const listeners = new Map();
 const channel = {
   on(type, handler) {
@@ -22,24 +25,41 @@ const channel = {
 };
 const element = (type, props, key) => ({ type, props, key });
 const imports = {
-  "react/jsx-runtime": { jsx: element },
+  "react/jsx-runtime": { Fragment: "fragment", jsx: element, jsxs: element },
   "./chatReactions.js": { getEmojiOnly, getReactionEmoji },
   "./reactionFeedback.js": { subscribeToReactionFeedback },
   react: {
     useEffect: (effect) => effects.push(effect),
     useRef: () => sequence,
-    useState: () => [items, (update) => { items = update(items); }],
+    useState: () => {
+      const index = hookIndex++;
+      return [state[index], (update) => {
+        state[index] = typeof update === "function" ? update(state[index]) : update;
+      }];
+    },
   },
 };
 const module = { exports: {} };
 runInNewContext(code, {
   module,
   require: (name) => imports[name],
-  window: { matchMedia: () => motion },
+  window: {
+    matchMedia: () => motion,
+    setTimeout: (callback, delay) => {
+      timers.set(++timerId, { callback, delay });
+      return timerId;
+    },
+    clearTimeout: (id) => timers.delete(id),
+  },
   document,
 });
 const FloatingReactions = module.exports.default;
-const render = () => FloatingReactions({ channel });
+const renderEffects = () => {
+  hookIndex = 0;
+  return FloatingReactions({ channel }).props.children;
+};
+const render = () => renderEffects()[1];
+const rose = () => renderEffects()[0];
 const emit = (type, reaction) => listeners.get(type)?.({ reaction });
 const send = (id, text) => listeners.get("message.new")?.({ message: { id, text, type: "regular" } });
 
@@ -88,8 +108,31 @@ assert.deepEqual(getEmojiOnly("  2️⃣ 👍🏽  "), ["2️⃣", "👍🏽"]);
 
 for (let i = 0; i < 6; i++) emit("reaction.new", { type: "haha" });
 assert.equal(render().props.children.length, 4, "reaction bursts have a bounded number of animations");
+
+send("not-a-phrase", "glove you and LV USA");
+assert.equal(rose(), false);
+for (const [id, phrase] of [
+  ["full", "I love you"],
+  ["short", "Love you!"],
+  ["abbreviated", "Good night, LV u ❤️"],
+]) {
+  send(id, phrase);
+  assert.equal(rose().key, id);
+  assert.equal(rose().props.children, "🌹");
+  assert.equal(rose().props["aria-hidden"], "true");
+  assert.deepEqual(Array.from(timers.values(), (timer) => timer.delay), [6000]);
+}
+const latestTimer = timerId;
+send("abbreviated", "Good night, LV u ❤️");
+assert.equal(timerId, latestTimer, "duplicate message events do not extend the display");
+const { callback } = timers.get(latestTimer);
+timers.delete(latestTimer);
+callback();
+assert.equal(rose(), false);
+send("before-exit", "love you");
 dispose();
 assert.equal(listeners.size, 0, "leaving the room removes the subscription");
+assert.equal(timers.size, 0, "leaving the room clears the rose timer");
 
 const app = readFileSync(new URL("../src/App.jsx", import.meta.url), "utf8");
 const action = app.match(/    const addReaction = ([\s\S]+?)\n\n    const deleteSelectedMessage/)?.[1];
