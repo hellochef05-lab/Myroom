@@ -1,3 +1,4 @@
+import { jumpToQuotedMessage } from "./replyNavigation.js";
 import { apiFetch, readLocalJson, wait } from "./appRequests.js";
 import { deleteMessageImmediately, isMessageHidden } from "./messageDeletion.js";
 import { configureFastMessageRequests } from "./fastMessageRequests.js";
@@ -3220,7 +3221,7 @@ function MyMessage(props) {
     const context = useMessageContext();
     const messageComposer = useMessageComposer();
     const { jumpToMessage: jumpToOriginalMessage, deleteMessage, updateMessage } = useChannelActionContext();
-    const { channel, channelCapabilities, read: roomReadState = {} } = useChannelStateContext("MyMessage");
+    const { channel, channelCapabilities, highlightedMessageId, read: roomReadState = {} } = useChannelStateContext("MyMessage");
     const message = context?.message || props?.message;
     const contextGroupStyles = context?.groupStyles || props?.groupStyles || [];
     const [actionsOpen, setActionsOpen] = useState(false);
@@ -3231,6 +3232,8 @@ function MyMessage(props) {
     const longPressTriggeredRef = useRef(false);
     const longPressStartRef = useRef(null);
     const swipeStartRef = useRef(null);
+    const rippleSequence = useRef(0);
+    const [replyRipple, setReplyRipple] = useState(null);
 
     useEffect(() => {
       if (!actionsOpen) return undefined;
@@ -3406,6 +3409,7 @@ function MyMessage(props) {
       const vertical = Math.abs(touch.clientY - start.y);
       const replyDistance = isMine ? -58 : 58;
       if ((isMine ? horizontal <= replyDistance : horizontal >= replyDistance) && vertical < 48) {
+        setReplyRipple(++rippleSequence.current);
         quoteMessage();
         window.navigator.vibrate?.(10);
       }
@@ -3427,6 +3431,16 @@ function MyMessage(props) {
           }
         });
       });
+    };
+
+    const openQuotedMessage = (event) => {
+      event.stopPropagation();
+      void jumpToQuotedMessage({
+        sourceBubble: messageBubbleRef.current,
+        messageId: message.quoted_message?.id,
+        loadOriginal: jumpToOriginalMessage,
+        reducedMotion: window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
+      }).catch(() => window.alert("Couldn’t open the original message. Try again when connected."));
     };
 
     const addReaction = async (reactionType, event) => {
@@ -3553,7 +3567,10 @@ function MyMessage(props) {
       onTouchStart: startTouchLongPress,
       onTouchMove: trackTouchLongPressMovement,
       onTouchEnd: finishTouchGesture,
-      onTouchCancel: clearLongPress,
+      onTouchCancel: () => {
+        clearLongPress();
+        swipeStartRef.current = null;
+      },
       onDragStart: (event) => event.preventDefault(),
       onSelect: (event) => {
         event.preventDefault();
@@ -3576,6 +3593,7 @@ function MyMessage(props) {
     return (
       <>
       <div
+        className={highlightedMessageId === message.id ? "sayup-quoted-target" : undefined}
         data-message-id={message.id}
         style={{
           display: "flex",
@@ -3690,22 +3708,21 @@ function MyMessage(props) {
                 boxSizing: "border-box",
               }}
             >
+              {replyRipple !== null && (
+                <span
+                  key={replyRipple}
+                  className="sayup-reply-ripple"
+                  aria-hidden="true"
+                  onAnimationEnd={() => setReplyRipple((current) => current === replyRipple ? null : current)}
+                />
+              )}
               {!isMessageHidden(message.quoted_message, pendingDeleteIds) && (
-                <div
+                <button
+                  type="button"
                   className="private-room-message-quote"
-                  role="button"
-                  tabIndex={0}
                   title="Go to original message"
                   aria-label="Go to original message"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    jumpToOriginalMessage?.(message.quoted_message.id, 25, 1800);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Enter" && event.key !== " ") return;
-                    event.preventDefault();
-                    jumpToOriginalMessage?.(message.quoted_message.id, 25, 1800);
-                  }}
+                  onClick={openQuotedMessage}
                   style={{
                     marginBottom: 7,
                     padding: "7px 9px",
@@ -3718,17 +3735,14 @@ function MyMessage(props) {
                     fontSize: 12,
                   }}
                 >
-                  <div style={{ fontWeight: 900, marginBottom: 2 }}>
+                  <span style={{ display: "block", fontWeight: 900, marginBottom: 2 }}>
                     {message.quoted_message.user?.name || "Message"}
-                  </div>
-                  <div>
+                  </span>
+                  <span>
                     {message.quoted_message.text ||
-                      (message.quoted_message.attachments?.length
-                        ? "Attachment"
-                        : "Message")}
-            </div>
-
-            </div>
+                      (message.quoted_message.attachments?.length ? "Attachment" : "Message")}
+                  </span>
+                </button>
               )}
 
               {message.text && (
