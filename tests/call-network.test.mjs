@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createIceConfigLoader, applyCallBandwidthLimits, callVideoConstraints } from '../src/callNetwork.js';
+import { createIceConfigLoader, applyCallBandwidthLimits, callVideoConstraints, connectedCallStatus, getRelayServers, isCandidateForDescription, isCallTransportConnected } from '../src/callNetwork.js';
 let requests=0,resolveFetch,time=0;
 const routes={iceServers:[{urls:'turns:relay.example:443',username:'test',credential:'test'}],relayConfigured:true};
 const loader=createIceConfigLoader('/ice',{now:()=>time,fetchImpl:()=>{requests++;return new Promise(resolve=>{resolveFetch=resolve;});}});
@@ -20,4 +20,23 @@ await applyCallBandwidthLimits({getSenders:()=>[sender('audio',[{}]),sender('vid
 assert.equal(applied.length,3);assert.equal(applied[0].encodings[0].maxBitrate,32000);assert.equal(applied[1].encodings[0].maxBitrate,350000);assert.equal(applied[1].encodings[0].maxFramerate,15);assert.equal(applied[2].encodings[0].maxBitrate,100000);assert.equal(applied[2].encodings[0].maxFramerate,10);
 await applyCallBandwidthLimits({getSenders:()=>[{track:{kind:'audio'},getParameters:()=>({encodings:[{}]}),setParameters:async()=>{throw new Error('Safari rejected');}}]});
 assert.deepEqual(callVideoConstraints('environment'),{facingMode:{ideal:'environment'},width:{ideal:640,max:640},height:{ideal:360,max:480},frameRate:{ideal:15,max:15}});
+assert.equal(isCallTransportConnected({ connectionState: 'connecting', iceConnectionState: 'connected' }), false, 'ICE alone must not imply the media transport is connected');
+assert.equal(isCallTransportConnected({ connectionState: 'connected' }), true);
+assert.equal(isCallTransportConnected({ iceConnectionState: 'completed' }), true, 'older browsers fall back to ICE state');
+assert.match(connectedCallStatus(true, false), /Waiting for video/);
+assert.equal(connectedCallStatus(true, true), 'Video call connected');
+const oldSdp = { sdp: 'v=0\r\na=ice-ufrag:old\r\n' };
+const restartedSdp = { sdp: 'v=0\r\na=ice-ufrag:new\r\n' };
+const newCandidate = { usernameFragment: 'new' };
+assert.equal(isCandidateForDescription(newCandidate, oldSdp), false);
+assert.equal(isCandidateForDescription(newCandidate, restartedSdp), true);
+assert.equal(isCandidateForDescription({ candidate: 'candidate:1 ufrag new' }, oldSdp), false);
+assert.equal(isCandidateForDescription({ candidate: 'legacy' }, oldSdp), true);
+assert.deepEqual(getRelayServers([{ urls: 'stun:plain.example' }, ...routes.iceServers]), [{ ...routes.iceServers[0], urls: ['turns:relay.example:443'] }]);
+const requestOptions = { method: 'POST', body: '{}' };
+await createIceConfigLoader('/ice', { requestOptions, fetchImpl: async (_, request) => {
+  assert.equal(request.method, 'POST');
+  assert.equal(request.body, '{}');
+  return { ok: true, json: async () => routes };
+} })();
 console.log('Call network tests passed: shared warmup, expiry, offline retry, timeout, invalid response, missing relay refresh, bandwidth limits and unsupported-browser fallback.');

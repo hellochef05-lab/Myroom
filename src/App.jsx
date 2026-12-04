@@ -7,7 +7,7 @@ import { RoomPresenceProvider, useRoomPresenceMembers } from "./roomPresenceCont
 import { presenceSummary } from "./useRoomPresence.js";
 import { createOutboxFlusher, createDraftSafeSubmit } from "./messageOutbox.js";
 import { createRoomJoiner, callTransports, callFailureMessage, newCallId, CALL_SIGNAL_ACK_TIMEOUT_MS } from "./callSignaling.js";
-import { createIceConfigLoader, callVideoConstraints, applyCallBandwidthLimits } from "./callNetwork.js";
+import { createIceConfigLoader, callVideoConstraints, applyCallBandwidthLimits, getRelayServers, isCandidateForDescription, isCallTransportConnected, connectedCallStatus } from "./callNetwork.js";
 import { getChatViewportGeometry, preserveChatScrollOnResize } from "./chatViewport.js";
 import { chatReactions, getMessageTextWithRose, getReactionEmoji, quickChatReactions } from "./chatReactions.js";
 import FloatingReactions from "./FloatingReactions.jsx";
@@ -62,7 +62,6 @@ const isMobile =
 
 const apiKey = import.meta.env.VITE_STREAM_API_KEY;
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:4000";
-const loadCallIceConfig = createIceConfigLoader(`${API_BASE}/api/call/ice-servers`);
 
 const ChatRuntimeContext = createContext(null);
 let chatRuntimeRequest;
@@ -1318,7 +1317,9 @@ function CallOverlay({
   onOpenSupport,
   muted,
   cameraOff,
-  remoteStream,
+  transportConnected,
+  remoteVideoPlaying,
+  onRemoteVideoState,
   facingMode,
   audioPlaybackBlocked = false,
   onResumeAudio,
@@ -1332,11 +1333,7 @@ function CallOverlay({
     ? incoming.callType === "video"
       ? "Incoming video call"
       : "Incoming audio call"
-    : remoteStream
-      ? isVideo
-        ? "Video call connected"
-        : "Audio call connected"
-      : connectionMessage || "Calling...";
+    : connectionMessage || (transportConnected ? connectedCallStatus(isVideo, remoteVideoPlaying) : "Connecting…");
 
   return (
     <div
@@ -1375,7 +1372,7 @@ function CallOverlay({
         </div>
       </div>
 
-      {connectionMessage && (
+      {incoming && connectionMessage && (
         <div className="video-call-connection-message">{connectionMessage}</div>
       )}
 
@@ -1397,11 +1394,14 @@ function CallOverlay({
               ref={remoteVideoRef}
               autoPlay
               playsInline
+              onPlaying={() => onRemoteVideoState(true)}
+              onWaiting={() => onRemoteVideoState(false)}
+              onEmptied={() => onRemoteVideoState(false)}
               className="video-call-remote-video"
             />
 
-            {!remoteStream && (
-              <div className="video-call-waiting">{isRinging ? "Incoming video" : "Connecting video…"}</div>
+            {(!transportConnected || !remoteVideoPlaying) && (
+              <div className="video-call-waiting">{isRinging ? "Incoming video" : transportConnected ? "Waiting for video…" : "Connecting video…"}</div>
             )}
 
             <video
@@ -1417,7 +1417,7 @@ function CallOverlay({
             <div className="video-call-avatar">
               {(remoteName || "C").slice(0, 1).toUpperCase()}
             </div>
-            <div>{remoteStream ? "Connected" : "Connecting…"}</div>
+            <div>{transportConnected ? "Connected" : "Connecting…"}</div>
           </div>
         )}
       </div>
@@ -1807,6 +1807,7 @@ const adminCardStyle = {
 
 function WebRTCCall({
   roomId,
+  accessKey,
   displayRoomId,
   myName,
   onExitRoom,
@@ -1843,9 +1844,9 @@ function WebRTCCall({
   const stagnantAudioChecksRef = useRef(0);
   const lastAudioRepairAtRef = useRef(0);
   const iceServersRef = useRef(defaultIceServers);
+  const relayServersRef = useRef(getRelayServers(turnServers));
   const iceRestartInFlightRef = useRef(false);
   const lastIceRestartAtRef = useRef(0);
-  const relayCandidateSeenRef = useRef(false);
   const activeCallTypeRef = useRef(null);
   const connectionAttemptTimeoutRef = useRef(null);
   const fastRecoveryUsedRef = useRef(false);
@@ -1858,6 +1859,8 @@ function WebRTCCall({
   const [joinedRoom, setJoinedRoom] = useState(false);
   const [callsEnabled, setCallsEnabled] = useState(true);
   const [remoteStream, setRemoteStream] = useState(null);
+  const [transportConnected, setTransportConnected] = useState(false);
+  const [remoteVideoPlaying, setRemoteVideoPlaying] = useState(false);
   const [incoming, setIncoming] = useState(null);
   const [answering, setAnswering] = useState(false);
   const [inCall, setInCall] = useState(false);
@@ -1885,6 +1888,14 @@ function WebRTCCall({
     autoGainControl: true,
     channelCount: 1,
   };
+
+  const loadCallIceConfig = useMemo(() => createIceConfigLoader(`${API_BASE}/api/call/ice-servers`, {
+    requestOptions: {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accessKey, deviceId: getDeviceId() }),
+    },
+  }), [accessKey]);
 
   const unlockRemoteAudio = async ({ fromUserGesture = false } = {}) => {
     try {
@@ -1942,6 +1953,7 @@ function WebRTCCall({
           data?.iceServers,
           defaultIceServers,
         );
+        relayServersRef.current = getRelayServers(mergeIceServers(data?.iceServers, turnServers));
       })
       .catch(() => {
         // Calls still have the bundled STUN/TURN fallback while the API wakes.
@@ -1950,19 +1962,28 @@ function WebRTCCall({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadCallIceConfig]);
 
-  const prepareCallRoutes = async (pc, lookup = loadCallIceConfig()) => {
+  const prepareCallRoutes = async (pc, lookup = loadCallIceConfig(), preferRelay = false) => {
     try {
       const data = await lookup;
-      if (data) iceServersRef.current = mergeIceServers(data.iceServers, defaultIceServers);
+      if (data) {
+        iceServersRef.current = mergeIceServers(data.iceServers, defaultIceServers);
+        relayServersRef.current = getRelayServers(mergeIceServers(data.iceServers, turnServers));
+      }
     } catch {
       // A sleeping backend must not prevent trying already available routes.
     }
     if (pcRef.current !== pc || pc.signalingState === "closed") {
       throw new Error("Call cancelled");
     }
-    pc.setConfiguration({ ...pc.getConfiguration(), iceServers: iceServersRef.current });
+    const useRelay = preferRelay && relayServersRef.current.length > 0;
+    pc.setConfiguration({
+      ...pc.getConfiguration(),
+      iceServers: useRelay ? relayServersRef.current : iceServersRef.current,
+      iceTransportPolicy: useRelay ? "relay" : "all",
+    });
+    return useRelay;
   };
 
   const findSenderByKind = (pc, kind) =>
@@ -2123,6 +2144,8 @@ function WebRTCCall({
     setCameraOff(false);
     setFacingMode("user");
     setRemoteName("Contact");
+    setTransportConnected(false);
+    setRemoteVideoPlaying(false);
 
     acceptedRef.current = false;
     answeringRef.current = false;
@@ -2135,7 +2158,6 @@ function WebRTCCall({
     iceQueueRef.current = [];
     iceRestartInFlightRef.current = false;
     lastIceRestartAtRef.current = 0;
-    relayCandidateSeenRef.current = false;
     activeCallTypeRef.current = null;
 
     if (screenStreamRef.current) {
@@ -2176,7 +2198,7 @@ function WebRTCCall({
       callSetupTimerRef.current = null;
       if (callAttemptRef.current !== attemptId) return;
       const pc = pcRef.current;
-      if (pc?.connectionState === "connected" || ["connected", "completed"].includes(pc?.iceConnectionState)) return;
+      if (isCallTransportConnected(pc)) return;
       emitCallSignal({ type: "hangup" });
       cleanupCall();
       window.alert(callFailureMessage(null, navigator.userAgent));
@@ -2195,12 +2217,7 @@ function WebRTCCall({
     connectionAttemptTimeoutRef.current = setTimeout(() => {
       const pc = pcRef.current;
       if (callAttemptRef.current !== attemptId || pc !== peer) return;
-      if (
-        pc && pc.signalingState !== "closed" &&
-        pc.connectionState !== "connected" &&
-        pc.iceConnectionState !== "connected" &&
-        pc.iceConnectionState !== "completed"
-      ) {
+      if (pc && pc.signalingState !== "closed" && !isCallTransportConnected(pc)) {
         fastRecoveryUsedRef.current = true;
         restartIceAndRenegotiate(reason);
       }
@@ -2229,14 +2246,10 @@ function WebRTCCall({
     }
 
     iceRestartInFlightRef.current = true;
-    setConnectionMessage(
-      relayCandidateSeenRef.current
-        ? "Reconnecting securely…"
-        : "Mobile network detected — finding a secure route…",
-    );
+    setConnectionMessage("Finding another media route…");
 
     try {
-      await prepareCallRoutes(pc);
+      const relayOnly = await prepareCallRoutes(pc, undefined, true);
       pc.restartIce?.();
 
       const nextCallType = activeCallTypeRef.current || "audio";
@@ -2247,7 +2260,7 @@ function WebRTCCall({
       });
       await pc.setLocalDescription(offer);
       if (pcRef.current !== pc || pc.signalingState === "closed") return false;
-      emitCallSignal({ type: "offer", offer, callType: nextCallType, from: myName, iceRestart: true });
+      emitCallSignal({ type: "offer", offer, callType: nextCallType, from: myName, iceRestart: true, relayOnly });
       void applyCallBandwidthLimits(pc).catch(() => {});
       armConnectionRecovery("restart-timeout");
       return true;
@@ -2284,14 +2297,11 @@ function WebRTCCall({
       if (pcRef.current !== pc || !event.candidate) return;
       localIceCandidatesRef.current.push(event.candidate.toJSON());
 
-      if (event.candidate.type === "relay") {
-        relayCandidateSeenRef.current = true;
-      }
-
       emitCallSignal({ type: "ice", candidate: event.candidate });
     };
 
     pc.onconnectionstatechange = () => {
+      setTransportConnected(isCallTransportConnected(pc));
       if (pc.connectionState === "connected") {
         clearTimeout(callSetupTimerRef.current);
         callSetupTimerRef.current = null;
@@ -2348,6 +2358,8 @@ function WebRTCCall({
     };
 
     pc.oniceconnectionstatechange = () => {
+      const connected = isCallTransportConnected(pc);
+      setTransportConnected(connected);
       if (
         pc.iceConnectionState === "checking" ||
         pc.iceConnectionState === "disconnected"
@@ -2363,9 +2375,11 @@ function WebRTCCall({
         pc.iceConnectionState === "connected" ||
         pc.iceConnectionState === "completed"
       ) {
-        clearTimeout(callSetupTimerRef.current);
-        callSetupTimerRef.current = null;
-        setConnectionMessage("");
+        if (connected) {
+          clearTimeout(callSetupTimerRef.current);
+          callSetupTimerRef.current = null;
+          setConnectionMessage("");
+        }
         return;
       }
 
@@ -2459,6 +2473,19 @@ function WebRTCCall({
     return stream;
   };
 
+  const flushRemoteIce = async (pc) => {
+    const ready = [];
+    iceQueueRef.current = iceQueueRef.current.filter(candidate => {
+      if (!isCandidateForDescription(candidate, pc.remoteDescription)) return true;
+      ready.push(candidate);
+      return false;
+    });
+    for (const candidate of ready) {
+      if (pcRef.current !== pc) return;
+      await pc.addIceCandidate(candidate).catch(console.warn);
+    }
+  };
+
   const handleOffer = async (data) => {
     let pc = pcRef.current;
     if (!pc) {
@@ -2471,17 +2498,13 @@ function WebRTCCall({
     setRemoteName(data.from || "Contact");
 
     if (answerPreparedPeerRef.current !== pc || data.iceRestart) {
-      await Promise.all([startLocalMedia(nextCallType), prepareCallRoutes(pc)]);
+      await Promise.all([startLocalMedia(nextCallType), prepareCallRoutes(pc, undefined, data.relayOnly)]);
     }
     if (pcRef.current !== pc || pc.signalingState === "closed") return;
     await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
     if (pcRef.current !== pc || pc.signalingState === "closed") return;
 
-    const queuedCandidates = iceQueueRef.current;
-    iceQueueRef.current = [];
-    for (const candidate of queuedCandidates) {
-      await pc.addIceCandidate(candidate).catch(console.warn);
-    }
+    await flushRemoteIce(pc);
     if (pcRef.current !== pc || pc.signalingState === "closed") return;
 
     const answer = await pc.createAnswer();
@@ -2642,7 +2665,7 @@ function WebRTCCall({
                 // A peer who joined after ringing missed the trickled ICE
                 // candidates. Replay them with the cached offer immediately.
                 for (const candidate of localIceCandidatesRef.current) {
-                  emitCallSignal({ type: "ice", candidate });
+                  if (isCandidateForDescription(candidate, preparedOffer)) emitCallSignal({ type: "ice", candidate });
                 }
               }
             }
@@ -2675,11 +2698,7 @@ function WebRTCCall({
           await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
           if (pcRef.current !== pc || pc.signalingState === "closed") return;
 
-          const queuedCandidates = iceQueueRef.current;
-          iceQueueRef.current = [];
-          for (const candidate of queuedCandidates) {
-            await pc.addIceCandidate(candidate).catch(console.warn);
-          }
+          await flushRemoteIce(pc);
 
           if (pcRef.current !== pc || pc.signalingState === "closed") return;
           armConnectionRecovery("initial-connect-timeout");
@@ -2692,7 +2711,8 @@ function WebRTCCall({
           const pc = pcRef.current;
           const candidate = new RTCIceCandidate(data.candidate);
 
-          if (!pc || !pc.remoteDescription) {
+          if (!isCandidateForDescription(candidate, pc?.remoteDescription)) {
+            if (iceQueueRef.current.length >= 128) iceQueueRef.current.shift();
             iceQueueRef.current.push(candidate);
           } else {
             await pc.addIceCandidate(candidate).catch(console.warn);
@@ -2718,7 +2738,7 @@ function WebRTCCall({
     return () => s.off("signal", onSignal);
     // Signal handlers read the current call refs; reconnect only when identity changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomId, myName]);
+  }, [roomId, myName, loadCallIceConfig]);
 
   useLayoutEffect(() => {
     if (!fullScreen) return undefined;
@@ -3170,7 +3190,9 @@ function WebRTCCall({
         onOpenSupport={onOpenSupport}
         muted={muted}
         cameraOff={cameraOff}
-        remoteStream={remoteStream}
+        transportConnected={transportConnected}
+        remoteVideoPlaying={remoteVideoPlaying}
+        onRemoteVideoState={setRemoteVideoPlaying}
         facingMode={facingMode}
         audioPlaybackBlocked={audioPlaybackBlocked}
         onResumeAudio={() => unlockRemoteAudio({ fromUserGesture: true })}
@@ -6462,6 +6484,7 @@ async function adminUpdateTicketStatus(requestId, status) {
               >
                 <WebRTCCall
                   roomId={privateRoomId}
+                  accessKey={accessKey}
                   displayRoomId={room}
                   myName={name}
                   onExitRoom={exitRoom}

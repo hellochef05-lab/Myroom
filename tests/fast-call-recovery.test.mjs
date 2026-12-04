@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import { isCallTransportConnected } from '../src/callNetwork.js';
 const source=fs.readFileSync('src/App.jsx','utf8');
 const start=source.indexOf('  const armConnectionRecovery =');
 const end=source.indexOf('  const restartIceAndRenegotiate =',start);
@@ -8,7 +9,7 @@ const callbacks=[],delays=[];let restarts=0;
 const peer={connectionState:'connecting',iceConnectionState:'checking',signalingState:'stable'};
 const pcRef={current:peer},generation={current:0},used={current:false};
 const arm=vm.runInNewContext(source.slice(start,end)+'\narmConnectionRecovery',{
- connectionAttemptTimeoutRef:{current:null},callAttemptRef:generation,pcRef,fastRecoveryUsedRef:used,
+ connectionAttemptTimeoutRef:{current:null},callAttemptRef:generation,pcRef,fastRecoveryUsedRef:used,isCallTransportConnected,
  setTimeout(cb,delay){callbacks.push(cb);delays.push(delay);return callbacks.length;},clearTimeout(){},restartIceAndRenegotiate(){restarts++;},
 });
 arm('first');assert.equal(delays.at(-1),3000);callbacks.at(-1)();assert.equal(restarts,1);

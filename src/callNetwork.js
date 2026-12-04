@@ -4,6 +4,7 @@ export function createIceConfigLoader(url, {
   fetchImpl = (...args) => fetch(...args),
   now = () => Date.now(),
   timeoutMs = 4000,
+  requestOptions = {},
 } = {}) {
   let pending;
   let cached;
@@ -20,7 +21,7 @@ export function createIceConfigLoader(url, {
       }, timeoutMs);
     });
     const request = Promise.resolve().then(() => fetchImpl(url, {
-      cache: 'no-store', signal: controller.signal,
+      ...requestOptions, cache: 'no-store', signal: controller.signal,
     })).then(async response => {
       if (!response.ok) throw new Error('Call route lookup failed');
       const data = await response.json();
@@ -38,6 +39,32 @@ export function createIceConfigLoader(url, {
     });
     return pending;
   };
+}
+
+export function getRelayServers(servers) {
+  return (servers ?? []).flatMap(server => {
+    const urls = [server?.urls].flat().filter(url => typeof url === 'string' && /^turns?:/i.test(url));
+    return urls.length && server.username && server.credential ? [{ ...server, urls }] : [];
+  });
+}
+
+export function isCallTransportConnected(pc) {
+  return pc?.connectionState
+    ? pc.connectionState === 'connected'
+    : ['connected', 'completed'].includes(pc?.iceConnectionState);
+}
+
+export function isCandidateForDescription(candidate, description) {
+  if (!description) return false;
+  const fragment = candidate.usernameFragment || candidate.candidate?.match(/\bufrag\s+(\S+)/)?.[1];
+  if (!fragment) return true;
+  const offerFragments = [...(description.sdp ?? '').matchAll(/^a=ice-ufrag:(\S+)/gm)];
+  return !offerFragments.length || offerFragments.some(match => match[1] === fragment);
+}
+
+export function connectedCallStatus(isVideo, videoPlaying) {
+  if (!isVideo) return 'Audio call connected';
+  return videoPlaying ? 'Video call connected' : 'Call connected · Waiting for video…';
 }
 
 export const callVideoConstraints = (facingMode) => ({

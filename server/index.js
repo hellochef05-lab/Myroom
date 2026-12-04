@@ -1,5 +1,6 @@
 import { reportRoomPresence, roomPresenceSnapshot } from "./roomPresence.js";
 import { createEngineControl } from "./engineControl.js";
+import { createCallRelay } from "./callRelay.js";
 import { recordLoginAttempt, recentAccessAlerts, resolveAlertLocation } from "./accessAlerts.js";
 import { createClient } from "@supabase/supabase-js";
 import { StreamChat } from "stream-chat";
@@ -769,12 +770,18 @@ app.get("/api/health", (_req, res) => {
     success: true,
     database: databaseReady ? "connected" : "loading",
     engineEnabled: databaseReady && engine.enabled(),
+    managedCallRelay: Boolean(issueCallRelay),
     pendingSaveError: lastSaveError || null,
     time: new Date().toISOString(),
   });
 });
 
-app.get("/api/call/ice-servers", (_req, res) => {
+const issueCallRelay = createCallRelay({
+  keyId: process.env.CLOUDFLARE_TURN_KEY_ID?.trim(),
+  apiToken: process.env.CLOUDFLARE_TURN_API_TOKEN?.trim(),
+});
+
+function configuredIceServers() {
   const urls = String(process.env.TURN_URLS || "")
     .split(",")
     .map((url) => url.trim())
@@ -782,16 +789,42 @@ app.get("/api/call/ice-servers", (_req, res) => {
   const username = String(process.env.TURN_USERNAME || "").trim();
   const credential = String(process.env.TURN_CREDENTIAL || "").trim();
 
-  const iceServers =
-    urls.length && username && credential
-      ? [{ urls, username, credential }]
-      : [];
+  return urls.length && username && credential ? [{ urls, username, credential }] : [];
+}
+
+function sendCallRoutes(res, iceServers) {
+  res.set("Cache-Control", "no-store");
+  res.json({ iceServers, relayConfigured: iceServers.length > 0 });
+}
+
+app.get("/api/call/ice-servers", (_req, res) => {
+  sendCallRoutes(res, configuredIceServers());
+});
+
+app.post("/api/call/ice-servers", async (req, res) => {
+  if (!issueCallRelay) return sendCallRoutes(res, configuredIceServers());
 
   res.set("Cache-Control", "no-store");
-  res.json({
-    iceServers,
-    relayConfigured: iceServers.length > 0,
-  });
+  const { accessKey, deviceId } = req.body || {};
+  if (typeof accessKey !== "string" || !accessKey || typeof deviceId !== "string" || !deviceId) {
+    return res.status(401).json({ error: "Sign in to request a call relay" });
+  }
+  const db = readDB();
+  const auth = getActiveUserByAccessKey(db, accessKey);
+  if (auth.error) return res.status(auth.status).json({ error: auth.error });
+  const device = db.devices.find(item => (
+    item.deviceId === deviceId && item.status === "active" && sameValue(item.accessKey, auth.user.accessKey)
+  ));
+  if (!device) return res.status(403).json({ error: "This device is not active" });
+
+  try {
+    sendCallRoutes(res, await issueCallRelay(device.id));
+  } catch {
+    console.warn("Managed call relay unavailable");
+    const fallback = configuredIceServers();
+    if (fallback.length) return sendCallRoutes(res, fallback);
+    res.status(503).json({ error: "Call relay unavailable" });
+  }
 });
 
 /*
