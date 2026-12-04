@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { getEmojiOnly, getReactionEmoji } from "./chatReactions.js";
+import { getEmojiOnly, getReactionEmoji, hasLovePhrase, roseEmoji } from "./chatReactions.js";
 import { subscribeToReactionFeedback } from "./reactionFeedback.js";
 
-const rosePhrase = /\b(?:love\s+you|(?:love|luv|lv)\s+u)\b/i;
 const roseDuration = 6000;
 
 export default function FloatingReactions({ channel }) {
@@ -27,7 +26,7 @@ export default function FloatingReactions({ channel }) {
     const messagesSubscription = channel.on("message.new", ({ message }) => {
       if (!message || message.type !== "regular" || message.deleted_at) return;
       if (recentMessageIds.has(message.id)) return;
-      const showRose = rosePhrase.test(message.text ?? "");
+      const showRose = hasLovePhrase(message.text);
       const emojis = document.hidden || message.attachments?.length ? [] : getEmojiOnly(message.text);
       if (!showRose && !emojis.length) return;
       recentMessageIds.add(message.id);
@@ -51,7 +50,7 @@ export default function FloatingReactions({ channel }) {
       {roseMessageId !== null && (
         <div className="sayup-chat-rose" aria-hidden="true" key={roseMessageId}
           style={{ animationDuration: `${roseDuration}ms` }}>
-          <span>🌹</span>
+          <span>{roseEmoji}</span>
         </div>
       )}
       <div className="sayup-floating-reactions" aria-hidden="true">
