@@ -2367,15 +2367,22 @@ html[data-sayup-palette="midnight"] .private-room-chat-page .sayup-composer-repl
   pointer-events: none;
   user-select: none;
   overflow: hidden;
+  background:
+    radial-gradient(ellipse at 43% 37%, rgba(244, 62, 125, 0.32), transparent 39%),
+    radial-gradient(ellipse at 64% 47%, rgba(255, 168, 74, 0.24), transparent 40%),
+    radial-gradient(ellipse at 47% 67%, rgba(47, 189, 133, 0.23), transparent 39%);
+  animation: sayup-chat-rose-fade ease-in-out both;
+}
+
+.sayup-chat-rose span {
   font-size: clamp(96px, 38vmin, 280px);
   line-height: 1;
-  opacity: 0.25;
-  animation: sayup-chat-rose-fade ease-in-out both;
+  filter: saturate(1.4) drop-shadow(0 4px 12px rgba(145, 18, 63, 0.28));
 }
 
 @keyframes sayup-chat-rose-fade {
   0%, 100% { opacity: 0; }
-  10%, 85% { opacity: 0.25; }
+  10%, 85% { opacity: 1; }
 }
 
 .sayup-floating-reactions {
