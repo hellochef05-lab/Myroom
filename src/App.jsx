@@ -6502,8 +6502,8 @@ async function adminUpdateTicketStatus(requestId, status) {
                     backgroundPosition: "0 0, 0 0, 0 0",
                   }}
                 >
+                  <FloatingReactions key={`effects:${channel.cid}`} channel={channel} />
                   <LatestMessageList key={channel.cid} channelId={channel.cid} />
-                  <FloatingReactions key={channel.cid} channel={channel} />
                 </div>
 
                 <div
