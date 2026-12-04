@@ -4569,20 +4569,37 @@ button.private-room-message-quote {
   to { background-position: 0 50%; opacity: 0; }
 }
 
-:is(.sayup-message-highlight, .sayup-quoted-target) .private-room-message-bubble {
-  outline: 3px solid #c99543;
-  outline-offset: 2px;
-  animation: sayupHighlight 2.4s ease-out both;
+.private-room-chat-page .private-room-message-bubble {
+  transform: var(--reply-drag-transform, none);
+  transition: transform 260ms cubic-bezier(.2, .75, .25, 1.2);
+}
+
+.private-room-chat-page .private-room-message-bubble.is-reply-dragging {
+  transition: none;
+}
+
+:is(.sayup-message-highlight, .sayup-quoted-target) .private-room-message-bubble::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: rgba(255, 195, 66, .24);
+  outline: 3px solid #ffbb33;
+  outline-offset: 1px;
+  animation: sayupHighlight 3.2s ease-out both;
 }
 
 @keyframes sayupHighlight {
-  0%, 65% { outline-color: #c99543; }
-  100% { outline-color: transparent; }
+  0%, 75% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .sayup-reply-ripple { animation-duration: 1ms; opacity: 0; }
-  :is(.sayup-message-highlight, .sayup-quoted-target) .private-room-message-bubble { animation: none; }
+  .private-room-chat-page .private-room-message-bubble { transform: none; transition: none; }
+  :is(.sayup-message-highlight, .sayup-quoted-target) .private-room-message-bubble::before { animation: none; }
 }
 
 html[data-sayup-theme="dark"] .private-room-chat-shell,

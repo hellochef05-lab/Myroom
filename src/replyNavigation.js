@@ -1,4 +1,5 @@
 const highlights = new WeakMap();
+const HIGHLIGHT_MS = 3200;
 
 export async function jumpToQuotedMessage({ sourceBubble, messageId, loadOriginal, reducedMotion }) {
   if (!messageId) return;
@@ -7,7 +8,7 @@ export async function jumpToQuotedMessage({ sourceBubble, messageId, loadOrigina
     (item) => item.dataset.messageId === messageId && item.querySelector(".private-room-message-bubble"),
   );
   if (!row) {
-    await loadOriginal?.(messageId, 25, 2400);
+    await loadOriginal?.(messageId, 25, HIGHLIGHT_MS);
     return;
   }
 
@@ -22,7 +23,7 @@ export async function jumpToQuotedMessage({ sourceBubble, messageId, loadOrigina
   const timer = setTimeout(() => {
     row.classList.remove("sayup-message-highlight");
     highlights.delete(row);
-  }, 2400);
+  }, HIGHLIGHT_MS);
   timer?.unref?.();
   highlights.set(row, timer);
 }
