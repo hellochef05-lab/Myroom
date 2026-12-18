@@ -12,6 +12,7 @@ const expected = [
   { urls: iceServers[1].urls, username: "ephemeral", credential: "temporary" },
 ];
 const time = Date.parse("2026-01-01T00:00:00Z");
+const expectedRoutes = expiry => ({ iceServers: expected, expiresAt: new Date(expiry).toISOString() });
 
 test("Turnix is optional and returns only short-lived ICE server data", async () => {
   assert.equal(createTurnixRelay({}), null);
@@ -33,10 +34,10 @@ test("Turnix is optional and returns only short-lived ICE server data", async ()
   });
   const first = issue("a");
   assert.equal(issue("a"), first, "concurrent requests are deduplicated");
-  assert.deepEqual(await first, expected);
-  assert.deepEqual(await issue("a"), expected);
+  assert.deepEqual(await first, expectedRoutes(time + 3_600_000));
+  assert.deepEqual(await issue("a"), expectedRoutes(time + 3_600_000));
   assert.equal(requests, 1);
-  assert.deepEqual(await issue("b"), expected);
+  assert.deepEqual(await issue("b"), expectedRoutes(time + 3_600_000));
   assert.equal(requests, 2, "credentials remain per-device");
 });
 
@@ -66,7 +67,7 @@ test("Turnix refreshes early based on actual expiry and recovers after quota or 
   status = 0;
   await assert.rejects(issue("a"), /Network unavailable/);
   status = 200;
-  assert.deepEqual(await issue("a"), expected);
+  assert.deepEqual(await issue("a"), expectedRoutes(now + 120_000));
   assert.equal(requests, 5);
 });
 
