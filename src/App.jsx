@@ -26,6 +26,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import "./App.css";
+import "./LudoRoom.css";
 import SayUpV2Hub from "./SayUpV2Hub";
 
 import {
@@ -37,6 +38,7 @@ import {
   CircleDot,
   Copy,
   Download,
+  Dices,
   Headphones,
   Maximize2,
   Minimize2,
@@ -104,6 +106,7 @@ async function connectStreamUserWithRetry(chatClient, user, token) {
 }
 
 const FullReactionPicker = lazy(() => import("./FullReactionPicker.jsx"));
+const LudoRoom = lazy(() => import("./LudoRoom.jsx"));
 
 function streamReactionOption(type, emoji, label) {
   return {
@@ -879,6 +882,7 @@ function CallHeader({
   joinedRoom,
   onExitRoom,
   onOpenSupport,
+  onOpenLudo,
   onClearChat,
   clearingChat,
   onOpenV2,
@@ -1119,6 +1123,11 @@ function CallHeader({
       </div>
 
       <div className="private-room-header-utilities" ref={menuRef}>
+        <button type="button" className="sayup-ludo-button" onClick={onOpenLudo}
+          title="Play Ludo" aria-label="Play Ludo" disabled={inCall}>
+          <Dices size={19} aria-hidden="true" />
+          <span>Ludo</span>
+        </button>
         <button
           type="button"
           className="private-room-support-button"
@@ -1832,10 +1841,14 @@ function WebRTCCall({
   const [remoteName, setRemoteName] = useState("Contact");
   const [connectionMessage, setConnectionMessage] = useState("");
   const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState(false);
+  const [ludoOpen, setLudoOpen] = useState(false);
 
   const overlayVisible = Boolean(incoming || inCall);
   const minimized = callMinimized && overlayVisible && (incoming?.callType || callType) === "video";
   const fullScreen = overlayVisible && !minimized;
+  useEffect(() => {
+    if (overlayVisible) setLudoOpen(false);
+  }, [overlayVisible]);
 
 
   const localVideoRef = useRef(null);
@@ -3134,11 +3147,21 @@ function WebRTCCall({
         joinedRoom={joinedRoom}
         onExitRoom={onExitRoom}
         onOpenSupport={onOpenSupport}
+        onOpenLudo={() => {
+          document.activeElement?.blur();
+          setLudoOpen(true);
+        }}
         onClearChat={onClearChat}
         clearingChat={clearingChat}
         onOpenV2={onOpenV2}
       />
 
+      {ludoOpen && !overlayVisible && (
+        <Suspense fallback={<div className="ludo-backdrop" role="status"><div className="ludo-dialog">Opening Ludo…</div></div>}>
+          <LudoRoom apiBase={API_BASE} roomId={roomId} displayRoom={displayRoomId || roomId}
+            accessKey={accessKey} deviceId={getDeviceId()} name={myName} onClose={() => setLudoOpen(false)} />
+        </Suspense>
+      )}
       <CallOverlay
         visible={overlayVisible}
         minimized={minimized}
