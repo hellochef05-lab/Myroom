@@ -13,7 +13,7 @@ const arm=vm.runInNewContext(source.slice(start,end)+'\narmConnectionRecovery',{
  setTimeout(cb,delay){callbacks.push(cb);delays.push(delay);return callbacks.length;},clearTimeout(){},restartIceAndRenegotiate(){restarts++;},
 });
 arm('first');assert.equal(delays.at(-1),3000);callbacks.at(-1)();assert.equal(restarts,1);
-arm('retry');assert.equal(delays.at(-1),12000);callbacks.at(-1)();assert.equal(restarts,2);
+arm('retry');assert.equal(delays.at(-1),8000);callbacks.at(-1)();assert.equal(restarts,2);
 used.current=false;peer.connectionState='connected';arm('connected');callbacks.at(-1)();assert.equal(restarts,2);
 peer.connectionState='connecting';arm('cancelled');generation.current++;callbacks.at(-1)();assert.equal(restarts,2);
 arm('replaced-peer');pcRef.current={...peer};callbacks.at(-1)();assert.equal(restarts,2);
@@ -35,7 +35,8 @@ const stalled={
 };
 const recovery=vm.runInNewContext(source.slice(start,restartEnd)+'\narmConnectionRecovery',{
  connectionAttemptTimeoutRef:timer,callAttemptRef:attempt,pcRef:{current:stalled},fastRecoveryUsedRef:{current:false},isCallTransportConnected,
- socketRef:{current:{}},isCallerRef:{current:true},iceRestartInFlightRef:{current:false},lastIceRestartAtRef:{current:0},
+ socketRef:{current:{}},isCallerRef:{current:true},offerPreparedRef:{current:true},localOfferSignalRef:{current:null},localIceCandidatesRef:{current:[]},
+ ensureCallRoomReady:async()=>true,newCallId:()=>'offer-id',iceRestartInFlightRef:{current:false},lastIceRestartAtRef:{current:0},lastNegotiatedAtRef:{current:0},
  activeCallTypeRef:{current:'audio'},myName:'Caller',Date:{now:()=>clock},
  setTimeout(fn,delay){const id=++nextTimer;scheduled.set(id,{fn,delay});return id;},clearTimeout(id){scheduled.delete(id);},
  prepareCallRoutes:async(_pc,_lookup,_preferRelay,fallbackOnly)=>{
