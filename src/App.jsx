@@ -2214,14 +2214,24 @@ function WebRTCCall({
     // Try the first stalled negotiation promptly. Later recovery keeps its
     // backoff so a weak link is not torn down and restarted every 3 seconds.
     const delay = fastRecoveryUsedRef.current ? 12000 : 3000;
-    connectionAttemptTimeoutRef.current = setTimeout(() => {
+    const timer = setTimeout(async () => {
+      if (connectionAttemptTimeoutRef.current !== timer) return;
+      connectionAttemptTimeoutRef.current = null;
       const pc = pcRef.current;
       if (callAttemptRef.current !== attemptId || pc !== peer) return;
       if (pc && pc.signalingState !== "closed" && !isCallTransportConnected(pc)) {
         fastRecoveryUsedRef.current = true;
-        restartIceAndRenegotiate(reason);
+        await Promise.resolve(restartIceAndRenegotiate(reason)).catch(() => {});
+        // A failed or deferred restart (or a lost peer restart request)
+        // must not leave an otherwise active call waiting with no retry.
+        if (callAttemptRef.current === attemptId && pcRef.current === peer &&
+            peer.signalingState !== "closed" && !isCallTransportConnected(peer) &&
+            connectionAttemptTimeoutRef.current === null) {
+          armConnectionRecovery("restart-timeout");
+        }
       }
     }, delay);
+    connectionAttemptTimeoutRef.current = timer;
   };
 
   const restartIceAndRenegotiate = async (reason = "network-change") => {
