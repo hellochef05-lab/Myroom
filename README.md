@@ -5,10 +5,11 @@
 To enable Turnix managed TURN credentials, set `TURNIX_API_TOKEN` as a secret
 environment variable on the backend (Render), not on the Vite client or in Git.
 The existing authenticated call ICE endpoint issues short-lived credentials for
-active devices; Turnix takes precedence over the optional Cloudflare relay.
+active devices and returns their expiry time. Turnix is the managed relay.
 After deployment, check `/api/health` for `managedCallRelayCheck: "ready"`.
-If credentials cannot be issued (including exhausted free quota), the existing
-fallback remains available. No automatic paid plan changes are made.
+The public relay is used only when fresh Turnix credentials are unavailable.
+Expired credentials are never selected for a new negotiation or ICE restart.
+No automatic paid plan changes are made.
 
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
 
