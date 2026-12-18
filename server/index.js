@@ -1,6 +1,7 @@
 import { reportRoomPresence, roomPresenceSnapshot } from "./roomPresence.js";
 import { createEngineControl } from "./engineControl.js";
 import { createTurnixRelay } from "./callRelay.js";
+import { createLudoGames } from "./ludoGame.js";
 import { recordLoginAttempt, recentAccessAlerts, resolveAlertLocation } from "./accessAlerts.js";
 import { createClient } from "@supabase/supabase-js";
 import { StreamChat } from "stream-chat";
@@ -2606,6 +2607,24 @@ app.post(
     });
   }
 );
+
+const ludoCommand = createLudoGames();
+
+app.post("/api/ludo", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const { accessKey, deviceId, roomId, name, action, gameId, version, piece } = req.body || {};
+  if (![accessKey, deviceId, roomId, action].every(value => typeof value === "string" && value.length > 0 && value.length <= 240)) {
+    return res.status(400).json({ error: "Invalid game request." });
+  }
+  const db = readDB();
+  const auth = getActiveUserByAccessKey(db, accessKey);
+  if (auth.error) return res.status(auth.status).json({ error: auth.error });
+  const device = db.devices.find(item => item.deviceId === deviceId && item.status === "active" && sameValue(item.accessKey, auth.user.accessKey));
+  const room = db.rooms.find(item => item.id === roomId && sameValue(item.accessKey, auth.user.accessKey));
+  if (!device || !room) return res.status(403).json({ error: "Room access required." });
+  const result = ludoCommand(room.id, device.id, typeof name === "string" ? name : "", { action, gameId, version, piece });
+  return res.status(result.ok ? 200 : 409).json(result);
+});
 
 app.post("/api/room-presence", (req, res) => {
   const { accessKey, deviceId, roomId, sessionId, sequence, online, name } = req.body || {};
