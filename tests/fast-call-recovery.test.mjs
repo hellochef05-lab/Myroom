@@ -23,11 +23,13 @@ console.log('Recovery tests passed: first retry at 3s, later backoff, no retries
 // Exercise the actual timer and restart functions together. On a weak link a
 // restart can fail before an offer is sent, with no subsequent ICE event.
 const restartEnd=source.indexOf('  const createPC =',end);
-let clock=10000, nextTimer=0, failures=1, offers=0;
+let clock=10000, nextTimer=0, failures=1, offers=0, policy='all';
+const modes=[],signals=[];
 const scheduled=new Map();
 const attempt={current:1}, timer={current:null};
 const stalled={
  connectionState:'connecting', iceConnectionState:'checking', signalingState:'stable',
+ getConfiguration(){return {iceTransportPolicy:policy};},
  restartIce(){}, async createOffer(){if(failures-->0)throw new Error('temporary network failure');offers++;return {type:'offer'};},
  async setLocalDescription(){},
 };
@@ -36,11 +38,17 @@ const recovery=vm.runInNewContext(source.slice(start,restartEnd)+'\narmConnectio
  socketRef:{current:{}},isCallerRef:{current:true},iceRestartInFlightRef:{current:false},lastIceRestartAtRef:{current:0},
  activeCallTypeRef:{current:'audio'},myName:'Caller',Date:{now:()=>clock},
  setTimeout(fn,delay){const id=++nextTimer;scheduled.set(id,{fn,delay});return id;},clearTimeout(id){scheduled.delete(id);},
- prepareCallRoutes:async()=>false,emitCallSignal(){},applyCallBandwidthLimits:async()=>{},setConnectionMessage(){},console:{error(){}},
+ prepareCallRoutes:async(_pc,_lookup,_preferRelay,fallbackOnly)=>{
+   modes.push(fallbackOnly);
+   policy=fallbackOnly?'all':'relay';
+   return !fallbackOnly;
+ },emitCallSignal(data){signals.push(data);},applyCallBandwidthLimits:async()=>{},setConnectionMessage(){},console:{error(){}},
 });
 async function runTimer(){const [id,{fn,delay}]=scheduled.entries().next().value;scheduled.delete(id);clock+=delay;await fn();await new Promise(resolve=>setImmediate(resolve));}
 recovery('initial');await runTimer();assert.equal(offers,0);
 assert.equal(scheduled.size,1,'a transient ICE restart failure must schedule another recovery before the setup deadline');
 await runTimer();assert.equal(offers,1,'a subsequent retry can negotiate after the transient failure clears');
+assert.deepEqual(modes,[false,true],'a stalled managed-only attempt switches to the public backup');
+assert.equal(signals.at(-1).fallbackOnly,true,'the answering peer receives the same backup choice');
 stalled.connectionState='connected';await runTimer();assert.equal(scheduled.size,0,'recovery must stop after connection');
 
