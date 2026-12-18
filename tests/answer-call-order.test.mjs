@@ -25,6 +25,8 @@ function setup() {
     callsEnabled: true, incoming: { callType: 'audio' }, roomId: 'room',
     callAttemptRef: { current: 0 }, answeringRef: { current: false }, acceptedRef: { current: false },
     incomingRoutesRef: { current: warmed }, answerPreparedPeerRef: { current: null },
+    answerSignalRef: {current:null}, lastRemoteOfferRef:{current:null}, offerHandlingRef:{current:null},
+    armConnectionRecovery: noop, replayLocalDescription: noop,
     pcRef: { current: pc }, pendingOfferRef: { current: savedOffer }, iceQueueRef: { current: [] },
     emitCallSignal(data) { events.push(data.type); },
     flushRemoteIce: async () => {},
@@ -68,3 +70,20 @@ cancelled.releaseRoutes();
 await pending;
 assert.deepEqual(cancelled.events, ['media', 'routes'], 'cancelled answers must not signal or negotiate');
 console.log('Answer timing passed: parallel preparation and acceptance, no duplicate taps, cancellation and no wait for bitrate limits.');
+
+// A room-join acknowledgement must not block local negotiation after Answer.
+const slowJoin = setup();
+const slowAnswer = slowJoin.answer();
+slowJoin.releaseMedia();
+slowJoin.releaseRoutes();
+await slowAnswer;
+assert.ok(slowJoin.events.includes('answer'), 'prepare and send answer even while room join is being retried');
+slowJoin.releaseRoom();
+await tick();
+assert.ok(slowJoin.events.includes('accept'));
+const lostJoin = setup();
+const missed = lostJoin.answer();
+lostJoin.releaseMedia();
+lostJoin.releaseRoutes();
+await missed;
+assert.equal(lostJoin.context.acceptedRef.current,true,'offline signaling does not cancel an answered call');

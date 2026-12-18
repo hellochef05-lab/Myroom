@@ -58,6 +58,20 @@ export function isFreshCallRelay(data, now = Date.now()) {
     getRelayServers(data.iceServers).length > 0;
 }
 
+// Don't hold up an answer for a slow credential request. The lookup can
+// finish in the background and supply the next ICE recovery attempt.
+export async function waitForCallRoutes(lookup, maxWaitMs = 350) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve(lookup).catch(() => null),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), maxWaitMs); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function selectCallIceConfig(data, stunServers, fallbackServers, preferRelay = false, now = Date.now()) {
   if (!isFreshCallRelay(data, now)) {
     return { iceServers: [...stunServers, ...fallbackServers], iceTransportPolicy: 'all' };

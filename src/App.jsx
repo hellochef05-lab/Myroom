@@ -7,7 +7,7 @@ import { RoomPresenceProvider, useRoomPresenceMembers } from "./roomPresenceCont
 import { presenceSummary } from "./useRoomPresence.js";
 import { createOutboxFlusher, createDraftSafeSubmit } from "./messageOutbox.js";
 import { createRoomJoiner, callTransports, callFailureMessage, newCallId, CALL_SIGNAL_ACK_TIMEOUT_MS } from "./callSignaling.js";
-import { createIceConfigLoader, callVideoConstraints, applyCallBandwidthLimits, isFreshCallRelay, selectCallIceConfig, isCandidateForDescription, isCallTransportConnected, connectedCallStatus } from "./callNetwork.js";
+import { createIceConfigLoader, callVideoConstraints, applyCallBandwidthLimits, isFreshCallRelay, waitForCallRoutes, selectCallIceConfig, isCandidateForDescription, isCallTransportConnected, connectedCallStatus } from "./callNetwork.js";
 import { getChatViewportGeometry, preserveChatScrollOnResize } from "./chatViewport.js";
 import { chatReactions, getMessageTextWithRose, getReactionEmoji, quickChatReactions } from "./chatReactions.js";
 import FloatingReactions from "./FloatingReactions.jsx";
@@ -1799,6 +1799,11 @@ function WebRTCCall({
   const pendingOfferRef = useRef(null);
   const iceQueueRef = useRef([]);
   const localIceCandidatesRef = useRef([]);
+  const localOfferSignalRef = useRef(null);
+  const answerSignalRef = useRef(null);
+  const lastRemoteOfferRef = useRef(null);
+  const offerHandlingRef = useRef(null);
+  const answerApplyingRef = useRef(null);
   const acceptedRef = useRef(false);
   const answeringRef = useRef(false);
   const incomingRoutesRef = useRef(null);
@@ -1816,6 +1821,7 @@ function WebRTCCall({
   const callRoutesRef = useRef(null);
   const iceRestartInFlightRef = useRef(false);
   const lastIceRestartAtRef = useRef(0);
+  const lastNegotiatedAtRef = useRef(0);
   const activeCallTypeRef = useRef(null);
   const connectionAttemptTimeoutRef = useRef(null);
   const fastRecoveryUsedRef = useRef(false);
@@ -1920,38 +1926,45 @@ function WebRTCCall({
     let cancelled = false;
     callRoutesRef.current = null;
 
-    loadCallIceConfig()
-      .then((data) => {
-        if (cancelled) return;
-        callRoutesRef.current = data;
-      })
-      .catch(() => {
-        // Calls still have the bundled STUN/TURN fallback while the API wakes.
-      });
+    const warm = () => {
+      if (document.hidden || isFreshCallRelay(callRoutesRef.current)) return;
+      loadCallIceConfig().then(data => {
+        if (!cancelled && (isFreshCallRelay(data) || !isFreshCallRelay(callRoutesRef.current))) {
+          callRoutesRef.current = data;
+        }
+      }).catch(() => {});
+    };
+    warm();
+    const timer = setInterval(warm, 60000);
+    window.addEventListener("online", warm);
+    document.addEventListener("visibilitychange", warm);
 
     return () => {
       cancelled = true;
+      clearInterval(timer);
+      window.removeEventListener("online", warm);
+      document.removeEventListener("visibilitychange", warm);
     };
   }, [loadCallIceConfig]);
 
   const prepareCallRoutes = async (pc, lookup, preferRelay = false, forceFallback = false) => {
-    let data;
-    if (!forceFallback) {
-      try {
-        data = await (lookup ?? loadCallIceConfig());
-        // A prewarmed incoming call can ring long enough for its credential to expire.
-        if (data?.relayConfigured && !isFreshCallRelay(data)) {
-          data = null;
-          data = await loadCallIceConfig();
+    if (!forceFallback && !isFreshCallRelay(callRoutesRef.current)) {
+      const pending = Promise.resolve(lookup ?? loadCallIceConfig()).then(data => {
+        if (lookup && data?.relayConfigured && !isFreshCallRelay(data)) return loadCallIceConfig();
+        return data;
+      }).then(data => {
+        if (pcRef.current === pc && pc.signalingState !== "closed" && isFreshCallRelay(data)) {
+          callRoutesRef.current = data;
         }
-      } catch {
-        // Reuse a previously fetched credential only while it remains valid.
-      }
+        return data;
+      }).catch(() => null);
+      await waitForCallRoutes(pending);
+    } else if (lookup) {
+      Promise.resolve(lookup).catch(() => {});
     }
     if (pcRef.current !== pc || pc.signalingState === "closed") {
       throw new Error("Call cancelled");
     }
-    if (data) callRoutesRef.current = data;
     const config = selectCallIceConfig(forceFallback ? null : callRoutesRef.current, publicStunServers, fallbackTurnServers, preferRelay);
     pc.setConfiguration({
       ...pc.getConfiguration(),
@@ -2128,10 +2141,16 @@ function WebRTCCall({
     setAnswering(false);
     isCallerRef.current = false;
     offerPreparedRef.current = false;
+    localOfferSignalRef.current = null;
+    answerSignalRef.current = null;
+    lastRemoteOfferRef.current = null;
+    offerHandlingRef.current = null;
+    answerApplyingRef.current = null;
     pendingOfferRef.current = null;
     iceQueueRef.current = [];
     iceRestartInFlightRef.current = false;
     lastIceRestartAtRef.current = 0;
+    lastNegotiatedAtRef.current = 0;
     activeCallTypeRef.current = null;
 
     if (screenStreamRef.current) {
@@ -2165,6 +2184,17 @@ function WebRTCCall({
     if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
   };
 
+  const replayLocalDescription = (pc, signal) => {
+    if (!signal || pcRef.current !== pc || pc.signalingState === "closed" || !pc.localDescription) return false;
+    emitCallSignal(signal);
+    for (const candidate of localIceCandidatesRef.current) {
+      if (isCandidateForDescription(candidate, pc.localDescription)) {
+        emitCallSignal({ type: "ice", candidate });
+      }
+    }
+    return true;
+  };
+
   const armCallSetupDeadline = () => {
     if (callSetupTimerRef.current !== null) return;
     const attemptId = callAttemptRef.current;
@@ -2173,21 +2203,21 @@ function WebRTCCall({
       if (callAttemptRef.current !== attemptId) return;
       const pc = pcRef.current;
       if (isCallTransportConnected(pc)) return;
-      emitCallSignal({ type: "hangup" });
-      cleanupCall();
-      window.alert(callFailureMessage(null, navigator.userAgent));
+      setConnectionMessage("Weak network — still reconnecting…");
+      armConnectionRecovery("slow-network");
     }, 30000);
   };
 
-  const armConnectionRecovery = (reason) => {
+  const armConnectionRecovery = (reason, urgent = false) => {
     if (connectionAttemptTimeoutRef.current) {
+      if (!urgent) return;
       clearTimeout(connectionAttemptTimeoutRef.current);
     }
     const attemptId = callAttemptRef.current;
     const peer = pcRef.current;
     // Try the first stalled negotiation promptly. Later recovery keeps its
     // backoff so a weak link is not torn down and restarted every 3 seconds.
-    const delay = fastRecoveryUsedRef.current ? 12000 : 3000;
+    const delay = urgent ? 0 : fastRecoveryUsedRef.current ? 8000 : 3000;
     const timer = setTimeout(async () => {
       if (connectionAttemptTimeoutRef.current !== timer) return;
       connectionAttemptTimeoutRef.current = null;
@@ -2211,12 +2241,12 @@ function WebRTCCall({
   const restartIceAndRenegotiate = async (reason = "network-change") => {
     const pc = pcRef.current;
     if (!pc || !socketRef.current || pc.signalingState === "closed") return false;
-    if (isCallerRef.current && pc.signalingState !== "stable") return false;
+    if (isCallTransportConnected(pc)) return true;
 
     const now = Date.now();
     if (
       iceRestartInFlightRef.current ||
-      now - lastIceRestartAtRef.current < 3500
+      now - lastIceRestartAtRef.current < 2500
     ) {
       return false;
     }
@@ -2224,18 +2254,40 @@ function WebRTCCall({
     lastIceRestartAtRef.current = now;
     fastRecoveryUsedRef.current = true;
 
-    if (!isCallerRef.current) {
-      emitCallSignal({ type: "ice-restart-request", reason });
-      return true;
-    }
-
     iceRestartInFlightRef.current = true;
-    setConnectionMessage("Finding another media route…");
+    setConnectionMessage("Reconnecting…");
 
     try {
+      const ready = await ensureCallRoomReady();
+      if (pcRef.current !== pc || pc.signalingState === "closed" || !ready) return false;
+      if (isCallTransportConnected(pc)) return true;
+      if (!isCallerRef.current) {
+        // Re-send acceptance or the last answer after a dropped signaling
+        // connection. The caller may never have received the first one.
+        if (!replayLocalDescription(pc, answerSignalRef.current)) {
+          emitCallSignal({ type: "accept", callType: activeCallTypeRef.current || "audio", offerReady: false });
+        }
+        emitCallSignal({ type: "ice-restart-request", reason });
+        return true;
+      }
+      if (pc.signalingState === "have-local-offer") {
+        return replayLocalDescription(pc, localOfferSignalRef.current);
+      }
+      if (pc.signalingState !== "stable") return false;
+      // A recently received answer may still be establishing ICE/DTLS.
+      // Don't tear that working attempt down merely because a retry arrived.
+      if (lastNegotiatedAtRef.current && Date.now() - lastNegotiatedAtRef.current < 5000 &&
+          pc.connectionState === "connecting" && pc.iceConnectionState !== "failed") return false;
+      // Avoid restarting while the initial offer is still being prepared.
+      if (!offerPreparedRef.current) {
+        await startOfferFlow(activeCallTypeRef.current || "audio");
+        return true;
+      }
       // A stalled managed-relay-only negotiation must not repeat forever.
       const fallbackOnly = pc.getConfiguration().iceTransportPolicy === "relay";
       const relayOnly = await prepareCallRoutes(pc, undefined, true, fallbackOnly);
+      if (pcRef.current !== pc || pc.signalingState !== "stable" || isCallTransportConnected(pc)) return false;
+      localIceCandidatesRef.current = [];
       pc.restartIce?.();
 
       const nextCallType = activeCallTypeRef.current || "audio";
@@ -2246,7 +2298,8 @@ function WebRTCCall({
       });
       await pc.setLocalDescription(offer);
       if (pcRef.current !== pc || pc.signalingState === "closed") return false;
-      emitCallSignal({ type: "offer", offer, callType: nextCallType, from: myName, iceRestart: true, relayOnly, fallbackOnly });
+      localOfferSignalRef.current = { type: "offer", offer, offerId: newCallId(), callType: nextCallType, from: myName, iceRestart: true, relayOnly, fallbackOnly };
+      emitCallSignal(localOfferSignalRef.current);
       void applyCallBandwidthLimits(pc).catch(() => {});
       armConnectionRecovery("restart-timeout");
       return true;
@@ -2256,16 +2309,18 @@ function WebRTCCall({
       setConnectionMessage("Call network blocked — retrying…");
       return false;
     } finally {
-      if (pcRef.current === pc) iceRestartInFlightRef.current = false;
+      if (pcRef.current === pc) {
+        iceRestartInFlightRef.current = false;
+        if (pc.signalingState !== "closed" && !isCallTransportConnected(pc)) armConnectionRecovery("restart-timeout");
+      }
     }
   };
 
   const createPC = () => {
     localIceCandidatesRef.current = [];
     const pc = new RTCPeerConnection({
-      iceServers: publicStunServers,
+      ...selectCallIceConfig(callRoutesRef.current, publicStunServers, fallbackTurnServers),
       bundlePolicy: "max-bundle",
-      iceTransportPolicy: "all",
     });
 
     pc.ontrack = (event) => {
@@ -2280,12 +2335,14 @@ function WebRTCCall({
 
     pc.onicecandidate = (event) => {
       if (pcRef.current !== pc || !event.candidate) return;
+      if (localIceCandidatesRef.current.length >= 128) localIceCandidatesRef.current.shift();
       localIceCandidatesRef.current.push(event.candidate.toJSON());
 
       emitCallSignal({ type: "ice", candidate: event.candidate });
     };
 
     pc.onconnectionstatechange = () => {
+      if (pcRef.current !== pc) return;
       setTransportConnected(isCallTransportConnected(pc));
       if (pc.connectionState === "connected") {
         clearTimeout(callSetupTimerRef.current);
@@ -2295,8 +2352,8 @@ function WebRTCCall({
         // Reacquire and reattach the microphone once the peer is connected.
         // This repairs iPhone Home Screen tracks that look live but send no
         // samples after the app switches into the native call audio session.
-        repairMicrophone("peer-connected", true).catch(() => {});
         unlockRemoteAudio().catch(() => {});
+        repairMicrophone("peer-connected", true).catch(() => {});
 
         if (connectionAttemptTimeoutRef.current) {
           clearTimeout(connectionAttemptTimeoutRef.current);
@@ -2317,23 +2374,14 @@ function WebRTCCall({
 
       if (pc.connectionState === "disconnected") {
         setConnectionMessage("Reconnecting…");
-        restartIceAndRenegotiate("connection-disconnected");
-
-        if (disconnectTimeoutRef.current) {
-          clearTimeout(disconnectTimeoutRef.current);
-        }
-
-        disconnectTimeoutRef.current = setTimeout(() => {
-          restartIceAndRenegotiate("connection-timeout");
-          setConnectionMessage("Still reconnecting…");
-        }, 25000);
+        armConnectionRecovery("connection-disconnected");
 
         return;
       }
 
       if (pc.connectionState === "failed") {
         setConnectionMessage("Reconnecting call…");
-        restartIceAndRenegotiate("connection-failed");
+        armConnectionRecovery("connection-failed", true);
         return;
       }
 
@@ -2343,15 +2391,16 @@ function WebRTCCall({
     };
 
     pc.oniceconnectionstatechange = () => {
+      if (pcRef.current !== pc) return;
       const connected = isCallTransportConnected(pc);
       setTransportConnected(connected);
       if (
         pc.iceConnectionState === "checking" ||
         pc.iceConnectionState === "disconnected"
       ) {
-        setConnectionMessage("Connecting…");
+        setConnectionMessage(pc.iceConnectionState === "disconnected" ? "Reconnecting…" : "Connecting…");
         if (pc.iceConnectionState === "disconnected") {
-          restartIceAndRenegotiate("ice-disconnected");
+          armConnectionRecovery("ice-disconnected");
         }
         return;
       }
@@ -2370,7 +2419,7 @@ function WebRTCCall({
 
       if (pc.iceConnectionState === "failed") {
         setConnectionMessage("Reconnecting call…");
-        restartIceAndRenegotiate("ice-failed");
+        armConnectionRecovery("ice-failed", true);
       }
     };
 
@@ -2476,33 +2525,50 @@ function WebRTCCall({
     if (!pc) {
       pc = createPC();
     }
-
-    const nextCallType = data.callType || "audio";
-    activeCallTypeRef.current = nextCallType;
-    setCallType(nextCallType);
-    setRemoteName(data.from || "Contact");
-
-    if (answerPreparedPeerRef.current !== pc || data.iceRestart) {
-      await Promise.all([startLocalMedia(nextCallType), prepareCallRoutes(pc, undefined, data.relayOnly, data.fallbackOnly === true)]);
+    const attemptId = callAttemptRef.current;
+    const offerKey = data.offerId || data.offer?.sdp;
+    if (offerKey && lastRemoteOfferRef.current === offerKey && answerSignalRef.current) {
+      replayLocalDescription(pc, answerSignalRef.current);
+      return;
     }
-    if (pcRef.current !== pc || pc.signalingState === "closed") return;
-    await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
-    if (pcRef.current !== pc || pc.signalingState === "closed") return;
+    if (offerHandlingRef.current) return;
+    const handling = {};
+    offerHandlingRef.current = handling;
 
-    await flushRemoteIce(pc);
-    if (pcRef.current !== pc || pc.signalingState === "closed") return;
+    try {
+      const nextCallType = data.callType || "audio";
+      activeCallTypeRef.current = nextCallType;
+      setCallType(nextCallType);
+      setRemoteName(data.from || "Contact");
 
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-    if (pcRef.current !== pc || pc.signalingState === "closed") return;
+      if (answerPreparedPeerRef.current !== pc || data.iceRestart) {
+        await Promise.all([startLocalMedia(nextCallType), prepareCallRoutes(pc, undefined, data.relayOnly, data.fallbackOnly === true)]);
+      }
+      if (pcRef.current !== pc || pc.signalingState === "closed") return;
+      await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+      if (pcRef.current !== pc || pc.signalingState === "closed") return;
 
-    emitCallSignal({ type: "answer", answer });
-    void applyCallBandwidthLimits(pc).catch(() => {});
+      void flushRemoteIce(pc).catch(() => {});
+      const answer = await pc.createAnswer();
+      if (pcRef.current !== pc || pc.signalingState === "closed") return;
+      await pc.setLocalDescription(answer);
+      if (pcRef.current !== pc || pc.signalingState === "closed") return;
 
-    callActiveRef.current = true;
-    setInCall(true);
-    setIncoming(null);
-    setAnswering(false);
+      lastRemoteOfferRef.current = offerKey;
+      answerSignalRef.current = { type: "answer", answer, offerId: data.offerId };
+      emitCallSignal(answerSignalRef.current);
+      void applyCallBandwidthLimits(pc).catch(() => {});
+
+      callActiveRef.current = true;
+      setInCall(true);
+      setIncoming(null);
+      setAnswering(false);
+      armConnectionRecovery("answer-sent");
+    } finally {
+      if (callAttemptRef.current === attemptId && offerHandlingRef.current === handling) {
+        offerHandlingRef.current = null;
+      }
+    }
   };
 
   const startOfferFlow = (type) => {
@@ -2541,7 +2607,8 @@ function WebRTCCall({
         if (callAttemptRef.current !== attemptId || pcRef.current !== pc) throw new Error("Call cancelled");
         offerPreparedRef.current = true;
 
-        emitCallSignal({ type: "offer", offer, callType: type, from: myName });
+        localOfferSignalRef.current = { type: "offer", offer, offerId: newCallId(), callType: type, from: myName };
+        emitCallSignal(localOfferSignalRef.current);
         void applyCallBandwidthLimits(pc).catch(() => {});
         return true;
       } catch (err) {
@@ -2574,11 +2641,19 @@ function WebRTCCall({
     socketRef.current = s;
     const joiner = createRoomJoiner(s, roomId, { onReady: setJoinedRoom });
     roomJoinerRef.current = joiner;
-    const joinCurrentRoom = () => { joiner.ensure(); };
+    const joinCurrentRoom = () => {
+      const attemptId = callAttemptRef.current;
+      joiner.ensure().then(ready => {
+        if (ready && attemptId === callAttemptRef.current && pcRef.current &&
+            acceptedRef.current && !isCallTransportConnected(pcRef.current)) {
+          armConnectionRecovery("signaling-restored", true);
+        }
+      });
+    };
     const resume = () => {
       if (document.visibilityState === "hidden") return;
       if (!s.connected) s.connect();
-      joiner.ensure();
+      joinCurrentRoom();
     };
     const onCallPolicy = (policy) => setCallsEnabled(policy?.callsEnabled !== false);
     const onEngineOff = () => window.dispatchEvent(new Event("sayup:engine-off"));
@@ -2620,7 +2695,9 @@ function WebRTCCall({
             iceQueueRef.current = [];
           }
           callIdRef.current = incomingCallId;
-          incomingRoutesRef.current ??= loadCallIceConfig().catch(() => null);
+          if (!isFreshCallRelay(callRoutesRef.current)) {
+            incomingRoutesRef.current ??= loadCallIceConfig().catch(() => null);
+          }
           setIncoming({
             callType: data.callType,
             from: data.from || "Contact",
@@ -2639,19 +2716,16 @@ function WebRTCCall({
 
         if (data.type === "accept") {
           if (isCallerRef.current) {
+            if (isCallTransportConnected(pcRef.current)) return;
             acceptedRef.current = true;
             armCallSetupDeadline();
+            armConnectionRecovery("call-accepted");
             if (!offerPreparedRef.current) {
               await startOfferFlow(data.callType || "audio");
             } else if (!data.offerReady) {
               const preparedOffer = pcRef.current?.localDescription;
               if (preparedOffer?.type === "offer") {
-                emitCallSignal({ type: "offer", offer: preparedOffer, callType: data.callType || "audio", from: myName });
-                // A peer who joined after ringing missed the trickled ICE
-                // candidates. Replay them with the cached offer immediately.
-                for (const candidate of localIceCandidatesRef.current) {
-                  if (isCandidateForDescription(candidate, preparedOffer)) emitCallSignal({ type: "ice", candidate });
-                }
+                replayLocalDescription(pcRef.current, localOfferSignalRef.current);
               }
             }
             if (callAttemptRef.current === attemptId) setConnectionMessage("Connecting…");
@@ -2661,6 +2735,9 @@ function WebRTCCall({
 
         if (data.type === "ice-restart-request") {
           if (isCallerRef.current) {
+            acceptedRef.current = true;
+            armCallSetupDeadline();
+            armConnectionRecovery("peer-requested");
             await restartIceAndRenegotiate("peer-requested");
           }
           return;
@@ -2678,17 +2755,23 @@ function WebRTCCall({
 
         if (data.type === "answer") {
           const pc = pcRef.current;
-          if (!pc) return;
-
-          await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
-          if (pcRef.current !== pc || pc.signalingState === "closed") return;
-
-          await flushRemoteIce(pc);
-
-          if (pcRef.current !== pc || pc.signalingState === "closed") return;
-          armConnectionRecovery("initial-connect-timeout");
-          callActiveRef.current = true;
-          setInCall(true);
+          if (!isCallerRef.current || !pc || pc.signalingState !== "have-local-offer" || answerApplyingRef.current) return;
+          if (data.offerId && data.offerId !== localOfferSignalRef.current?.offerId) return;
+          const applying = {};
+          answerApplyingRef.current = applying;
+          try {
+            await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+            if (pcRef.current !== pc || pc.signalingState === "closed") return;
+            lastNegotiatedAtRef.current = Date.now();
+            await flushRemoteIce(pc);
+            if (pcRef.current !== pc || pc.signalingState === "closed") return;
+            acceptedRef.current = true;
+            armConnectionRecovery("initial-connect-timeout");
+            callActiveRef.current = true;
+            setInCall(true);
+          } finally {
+            if (answerApplyingRef.current === applying) answerApplyingRef.current = null;
+          }
           return;
         }
 
@@ -2711,10 +2794,9 @@ function WebRTCCall({
       } catch (err) {
         if (callAttemptRef.current !== attemptId) return;
         console.error("Signal error:", err);
-        if ((data.type === "accept" || data.type === "offer") && !data.iceRestart) {
-          emitCallSignal({ type: "hangup" });
-          cleanupCall();
-          window.alert(callFailureMessage(err, navigator.userAgent));
+        if (["accept", "offer", "answer", "ice-restart-request"].includes(data.type) && acceptedRef.current) {
+          setConnectionMessage("Weak network — retrying…");
+          armConnectionRecovery("signal-error");
         }
       }
     };
@@ -2749,7 +2831,7 @@ function WebRTCCall({
 
     const checkOutgoingAudio = async () => {
       const pc = pcRef.current;
-      if (!pc || pc.connectionState === "closed" || userMutedRef.current) return;
+      if (!isCallTransportConnected(pc) || userMutedRef.current) return;
 
       const track = localStreamRef.current?.getAudioTracks?.()[0];
       const sender = findSenderByKind(pc, "audio");
@@ -2791,11 +2873,11 @@ function WebRTCCall({
       }
     };
 
-    repairMicrophone("call-connected", false).catch(() => {});
+    if (isCallTransportConnected(pcRef.current)) repairMicrophone("call-connected", false).catch(() => {});
     audioWatchdogRef.current = window.setInterval(checkOutgoingAudio, 4000);
 
     const recoverAfterResume = () => {
-      if (document.visibilityState === "visible" && callActiveRef.current && !userMutedRef.current) {
+      if (document.visibilityState === "visible" && callActiveRef.current && isCallTransportConnected(pcRef.current) && !userMutedRef.current) {
         window.setTimeout(() => repairMicrophone("app-resumed", true), 500);
       }
     };
@@ -2884,14 +2966,8 @@ function WebRTCCall({
 
       // Request media directly from the user's tap. iOS/Safari can reject a
       // delayed getUserMedia call when it is started later by a socket event.
-      const [, roomReady] = await Promise.all([
-        startLocalMedia(type),
-        ensureCallRoomReady(),
-      ]);
+      await startLocalMedia(type);
       if (!isCurrentAttempt()) return;
-      if (!roomReady) {
-        throw new Error("Call signaling room is unavailable");
-      }
 
       const ringOnce = () =>
         new Promise((resolve) => {
@@ -2925,50 +3001,34 @@ function WebRTCCall({
           );
         });
 
-      let result = { ok: false, recipients: 0 };
-      let routePreparation = null;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        if (!isCurrentAttempt()) return;
+      for (let attempt = 0; isCurrentAttempt() && !acceptedRef.current; attempt += 1) {
+        const roomReady = await ensureCallRoomReady();
+        if (!isCurrentAttempt() || acceptedRef.current) return;
+        if (!roomReady) {
+          setConnectionMessage("Weak network — reconnecting…");
+          await wait(Math.min(6000, 1000 + attempt * 1000));
+          continue;
+        }
         const ringResult = ringOnce();
-        if (!routePreparation) {
+        if (!offerPreparedRef.current && !offerPreparationRef.current) {
           // Prepare media, ICE and the WebRTC offer while the other phone is
           // ringing. Answering then completes an already-started connection.
-          routePreparation = startOfferFlow(type).catch((err) => {
+          void startOfferFlow(type).catch((err) => {
             if (!isCurrentAttempt()) return false;
             offerPreparedRef.current = false;
             console.warn("Call route preparation failed", err);
             return false;
           });
         }
-        result = await ringResult;
+        const result = await ringResult;
         if (!isCurrentAttempt() || acceptedRef.current || pcRef.current?.connectionState === "connected") return;
-        if (result.ok && result.recipients > 0) break;
-        if (attempt < 2) {
-          setConnectionMessage(
-            result.ok
-              ? "Waiting for the other person to come online…"
-              : "Slow network — retrying call…",
-          );
-          await wait(700 + attempt * 300);
-          if (!isCurrentAttempt()) return;
-          if (attempt === 0 && !result.ok && socketRef.current?.connected) {
-            // Rejoin when the socket still looks connected but nothing is acknowledged.
-            socketRef.current.disconnect();
-          }
-          await ensureCallRoomReady();
+        if (result.ok && result.recipients > 0) {
+          setConnectionMessage("Ringing…");
+          return;
         }
+        setConnectionMessage(result.ok ? "Waiting for the other person to come online…" : "Weak network — retrying call…");
+        await wait(Math.min(8000, 1000 + attempt * 1500));
       }
-
-      await routePreparation;
-      if (!isCurrentAttempt() || acceptedRef.current || pcRef.current?.connectionState === "connected") return;
-
-      if (!result.ok) throw new Error("Unable to reach the call server");
-
-      setConnectionMessage(
-        result.recipients > 0
-          ? "Ringing…"
-          : "Waiting for the other person to open this room…",
-      );
     } catch (err) {
       if (!isCurrentAttempt()) return;
       console.error("startCall failed", err);
@@ -2983,6 +3043,7 @@ function WebRTCCall({
     setAnswering(true);
     const attemptId = callAttemptRef.current;
     const type = incoming.callType || "audio";
+    activeCallTypeRef.current = type;
 
     try {
       unlockRemoteAudio({ fromUserGesture: true }).catch(() => {});
@@ -2992,19 +3053,32 @@ function WebRTCCall({
       const mediaReady = startLocalMedia(type);
       const pc = pcRef.current;
       const routesReady = prepareCallRoutes(pc, incomingRoutesRef.current ?? undefined);
-      const accept = ensureCallRoomReady().then(roomReady => {
+      void ensureCallRoomReady().then(roomReady => {
         if (callAttemptRef.current !== attemptId) return;
-        if (!roomReady) throw new Error("Call signaling room is unavailable");
-        emitCallSignal({ type: "accept", callType: type, offerReady: Boolean(pendingOfferRef.current) });
-      });
-      await Promise.all([mediaReady, routesReady, accept]);
+        if (roomReady) emitCallSignal({ type: "accept", callType: type, offerReady: Boolean(pendingOfferRef.current) });
+        else if (!isCallTransportConnected(pc)) setConnectionMessage("Weak network — reconnecting…");
+      }).catch(() => {});
+      await Promise.all([mediaReady, routesReady]);
       if (callAttemptRef.current !== attemptId || pcRef.current !== pc) return;
 
       answerPreparedPeerRef.current = pc;
       acceptedRef.current = true;
+      callActiveRef.current = true;
+      setInCall(true);
+      setIncoming(null);
+      setAnswering(false);
+      armConnectionRecovery("answer-accepted");
       const offer = pendingOfferRef.current;
       pendingOfferRef.current = null;
-      if (offer) await handleOffer(offer);
+      if (offer) {
+        try { await handleOffer(offer); }
+        catch (err) {
+          if (callAttemptRef.current !== attemptId) return;
+          console.warn("Answer negotiation will retry", err);
+          setConnectionMessage("Weak network — retrying…");
+          armConnectionRecovery("answer-negotiation");
+        }
+      }
     } catch (err) {
       if (callAttemptRef.current !== attemptId) return;
       console.error("answerCall failed", err);

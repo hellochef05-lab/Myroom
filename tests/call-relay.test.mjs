@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { isFreshCallRelay, selectCallIceConfig, getRelayServers } from "../src/callNetwork.js";
+import { isFreshCallRelay, selectCallIceConfig, getRelayServers, waitForCallRoutes } from "../src/callNetwork.js";
 
 const now = Date.now();
 const stun = [{ urls: "stun:stun.example" }];
@@ -33,7 +33,7 @@ const callRoutesRef = { current: null };
 let refreshes = 0;
 const prepare = runInNewContext(app.slice(start, end) + "\nprepareCallRoutes", {
   pcRef: { current: peer }, callRoutesRef, publicStunServers: stun, fallbackTurnServers: fallback,
-  isFreshCallRelay, selectCallIceConfig,
+  isFreshCallRelay, selectCallIceConfig, waitForCallRoutes,
   loadCallIceConfig: async () => { refreshes++; return fresh; },
 });
 assert.equal(await prepare(peer, Promise.resolve({ iceServers: [], relayConfigured: false }), true), false);
