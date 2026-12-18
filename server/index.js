@@ -1,6 +1,6 @@
 import { reportRoomPresence, roomPresenceSnapshot } from "./roomPresence.js";
 import { createEngineControl } from "./engineControl.js";
-import { createCallRelay } from "./callRelay.js";
+import { createCallRelay, createTurnixRelay } from "./callRelay.js";
 import { recordLoginAttempt, recentAccessAlerts, resolveAlertLocation } from "./accessAlerts.js";
 import { createClient } from "@supabase/supabase-js";
 import { StreamChat } from "stream-chat";
@@ -771,15 +771,20 @@ app.get("/api/health", (_req, res) => {
     database: databaseReady ? "connected" : "loading",
     engineEnabled: databaseReady && engine.enabled(),
     managedCallRelay: Boolean(issueCallRelay),
+    managedCallRelayCheck,
     pendingSaveError: lastSaveError || null,
     time: new Date().toISOString(),
   });
 });
 
-const issueCallRelay = createCallRelay({
+const turnixRelay = createTurnixRelay({
+  apiToken: process.env.TURNIX_API_TOKEN?.trim(),
+});
+const issueCallRelay = turnixRelay || createCallRelay({
   keyId: process.env.CLOUDFLARE_TURN_KEY_ID?.trim(),
   apiToken: process.env.CLOUDFLARE_TURN_API_TOKEN?.trim(),
 });
+let managedCallRelayCheck = issueCallRelay ? "not-checked" : "not-configured";
 
 function configuredIceServers() {
   const urls = String(process.env.TURN_URLS || "")
@@ -818,8 +823,11 @@ app.post("/api/call/ice-servers", async (req, res) => {
   if (!device) return res.status(403).json({ error: "This device is not active" });
 
   try {
-    sendCallRoutes(res, await issueCallRelay(device.id));
+    const iceServers = await issueCallRelay(device.id);
+    managedCallRelayCheck = "ready";
+    sendCallRoutes(res, iceServers);
   } catch {
+    managedCallRelayCheck = "unavailable";
     console.warn("Managed call relay unavailable");
     const fallback = configuredIceServers();
     if (fallback.length) return sendCallRoutes(res, fallback);
@@ -4772,6 +4780,17 @@ async function startServer() {
           "Server running on port",
           PORT
         );
+        if (turnixRelay) {
+          // Check credential issuance once without logging any credential material.
+          managedCallRelayCheck = "checking";
+          turnixRelay(Symbol("startup-check")).then(servers => {
+            managedCallRelayCheck = "ready";
+            console.log("Turnix call relay ready:", servers.length, "ICE server entries");
+          }).catch(() => {
+            managedCallRelayCheck = "unavailable";
+            console.warn("Turnix call relay credential check failed");
+          });
+        }
       }
     );
   } catch (error) {
@@ -4805,3 +4824,4 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
 
 startServer();
+
