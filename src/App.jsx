@@ -7,7 +7,7 @@ import { RoomPresenceProvider, useRoomPresenceMembers } from "./roomPresenceCont
 import { presenceSummary } from "./useRoomPresence.js";
 import { createOutboxFlusher, createDraftSafeSubmit } from "./messageOutbox.js";
 import { createRoomJoiner, callTransports, callFailureMessage, newCallId, CALL_SIGNAL_ACK_TIMEOUT_MS } from "./callSignaling.js";
-import { createIceConfigLoader, callVideoConstraints, applyCallBandwidthLimits, getRelayServers, isCandidateForDescription, isCallTransportConnected, connectedCallStatus } from "./callNetwork.js";
+import { createIceConfigLoader, callVideoConstraints, applyCallBandwidthLimits, isFreshCallRelay, selectCallIceConfig, isCandidateForDescription, isCallTransportConnected, connectedCallStatus } from "./callNetwork.js";
 import { getChatViewportGeometry, preserveChatScrollOnResize } from "./chatViewport.js";
 import { chatReactions, getMessageTextWithRose, getReactionEmoji, quickChatReactions } from "./chatReactions.js";
 import FloatingReactions from "./FloatingReactions.jsx";
@@ -845,45 +845,6 @@ const fallbackTurnServers = [
     credential: "openrelayproject",
   },
 ];
-let turnServers = [];
-try {
-  const raw = import.meta.env.VITE_TURN_SERVERS;
-  if (raw && raw.trim().length) {
-    turnServers = JSON.parse(raw);
-  }
-} catch (err) {
-  console.warn("failed to parse VITE_TURN_SERVERS", err);
-  turnServers = [];
-}
-
-const defaultIceServers = [
-  ...turnServers,
-  ...publicStunServers,
-  ...fallbackTurnServers,
-];
-
-function normalizeIceServers(value) {
-  if (!Array.isArray(value)) return [];
-
-  return value.filter((server) => {
-    if (!server || typeof server !== "object") return false;
-    if (typeof server.urls === "string") return Boolean(server.urls.trim());
-    return Array.isArray(server.urls) && server.urls.some(Boolean);
-  });
-}
-
-function mergeIceServers(...groups) {
-  const seen = new Set();
-
-  return groups.flatMap(normalizeIceServers).filter((server) => {
-    const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
-    const key = `${urls.join("|")}::${server.username || ""}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
 function formatTime(dateValue) {
   if (!dateValue) return "";
   const date = new Date(dateValue);
@@ -1843,8 +1804,7 @@ function WebRTCCall({
   const lastAudioBytesSentRef = useRef(null);
   const stagnantAudioChecksRef = useRef(0);
   const lastAudioRepairAtRef = useRef(0);
-  const iceServersRef = useRef(defaultIceServers);
-  const relayServersRef = useRef(getRelayServers(turnServers));
+  const callRoutesRef = useRef(null);
   const iceRestartInFlightRef = useRef(false);
   const lastIceRestartAtRef = useRef(0);
   const activeCallTypeRef = useRef(null);
@@ -1945,15 +1905,12 @@ function WebRTCCall({
 
   useEffect(() => {
     let cancelled = false;
+    callRoutesRef.current = null;
 
     loadCallIceConfig()
       .then((data) => {
         if (cancelled) return;
-        iceServersRef.current = mergeIceServers(
-          data?.iceServers,
-          defaultIceServers,
-        );
-        relayServersRef.current = getRelayServers(mergeIceServers(data?.iceServers, turnServers));
+        callRoutesRef.current = data;
       })
       .catch(() => {
         // Calls still have the bundled STUN/TURN fallback while the API wakes.
@@ -1964,26 +1921,30 @@ function WebRTCCall({
     };
   }, [loadCallIceConfig]);
 
-  const prepareCallRoutes = async (pc, lookup = loadCallIceConfig(), preferRelay = false) => {
-    try {
-      const data = await lookup;
-      if (data) {
-        iceServersRef.current = mergeIceServers(data.iceServers, defaultIceServers);
-        relayServersRef.current = getRelayServers(mergeIceServers(data.iceServers, turnServers));
+  const prepareCallRoutes = async (pc, lookup, preferRelay = false, forceFallback = false) => {
+    let data;
+    if (!forceFallback) {
+      try {
+        data = await (lookup ?? loadCallIceConfig());
+        // A prewarmed incoming call can ring long enough for its credential to expire.
+        if (data?.relayConfigured && !isFreshCallRelay(data)) {
+          data = null;
+          data = await loadCallIceConfig();
+        }
+      } catch {
+        // Reuse a previously fetched credential only while it remains valid.
       }
-    } catch {
-      // A sleeping backend must not prevent trying already available routes.
     }
     if (pcRef.current !== pc || pc.signalingState === "closed") {
       throw new Error("Call cancelled");
     }
-    const useRelay = preferRelay && relayServersRef.current.length > 0;
+    if (data) callRoutesRef.current = data;
+    const config = selectCallIceConfig(forceFallback ? null : callRoutesRef.current, publicStunServers, fallbackTurnServers, preferRelay);
     pc.setConfiguration({
       ...pc.getConfiguration(),
-      iceServers: useRelay ? relayServersRef.current : iceServersRef.current,
-      iceTransportPolicy: useRelay ? "relay" : "all",
+      ...config,
     });
-    return useRelay;
+    return config.iceTransportPolicy === "relay";
   };
 
   const findSenderByKind = (pc, kind) =>
@@ -2259,7 +2220,9 @@ function WebRTCCall({
     setConnectionMessage("Finding another media route…");
 
     try {
-      const relayOnly = await prepareCallRoutes(pc, undefined, true);
+      // A stalled managed-relay-only negotiation must not repeat forever.
+      const fallbackOnly = pc.getConfiguration().iceTransportPolicy === "relay";
+      const relayOnly = await prepareCallRoutes(pc, undefined, true, fallbackOnly);
       pc.restartIce?.();
 
       const nextCallType = activeCallTypeRef.current || "audio";
@@ -2270,7 +2233,7 @@ function WebRTCCall({
       });
       await pc.setLocalDescription(offer);
       if (pcRef.current !== pc || pc.signalingState === "closed") return false;
-      emitCallSignal({ type: "offer", offer, callType: nextCallType, from: myName, iceRestart: true, relayOnly });
+      emitCallSignal({ type: "offer", offer, callType: nextCallType, from: myName, iceRestart: true, relayOnly, fallbackOnly });
       void applyCallBandwidthLimits(pc).catch(() => {});
       armConnectionRecovery("restart-timeout");
       return true;
@@ -2287,10 +2250,9 @@ function WebRTCCall({
   const createPC = () => {
     localIceCandidatesRef.current = [];
     const pc = new RTCPeerConnection({
-      iceServers: iceServersRef.current,
+      iceServers: publicStunServers,
       bundlePolicy: "max-bundle",
       iceTransportPolicy: "all",
-      iceCandidatePoolSize: 4,
     });
 
     pc.ontrack = (event) => {
@@ -2508,7 +2470,7 @@ function WebRTCCall({
     setRemoteName(data.from || "Contact");
 
     if (answerPreparedPeerRef.current !== pc || data.iceRestart) {
-      await Promise.all([startLocalMedia(nextCallType), prepareCallRoutes(pc, undefined, data.relayOnly)]);
+      await Promise.all([startLocalMedia(nextCallType), prepareCallRoutes(pc, undefined, data.relayOnly, data.fallbackOnly === true)]);
     }
     if (pcRef.current !== pc || pc.signalingState === "closed") return;
     await pc.setRemoteDescription(new RTCSessionDescription(data.offer));

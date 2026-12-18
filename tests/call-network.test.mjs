@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createIceConfigLoader, applyCallBandwidthLimits, callVideoConstraints, connectedCallStatus, getRelayServers, isCandidateForDescription, isCallTransportConnected } from '../src/callNetwork.js';
 let requests=0,resolveFetch,time=0;
-const routes={iceServers:[{urls:'turns:relay.example:443',username:'test',credential:'test'}],relayConfigured:true};
+const routes={iceServers:[{urls:'turns:relay.example:443',username:'test',credential:'test'}],relayConfigured:true,expiresAt:new Date(Date.now()+3600000).toISOString()};
 const loader=createIceConfigLoader('/ice',{now:()=>time,fetchImpl:()=>{requests++;return new Promise(resolve=>{resolveFetch=resolve;});}});
 const warm=loader(),call=loader();assert.equal(warm,call);await Promise.resolve();assert.equal(requests,1);
 resolveFetch({ok:true,json:async()=>routes});assert.equal(await warm,routes);assert.equal(await loader(),routes);assert.equal(requests,1);
@@ -14,6 +14,15 @@ let missingCount=0,clock=0;
 const missing=createIceConfigLoader('/ice',{now:()=>clock,fetchImpl:async()=>{missingCount++;return{ok:true,json:async()=>({iceServers:[],relayConfigured:false})};}});
 await missing();clock=10001;await missing();assert.equal(missingCount,2);
 const invalid=createIceConfigLoader('/ice',{fetchImpl:async()=>({ok:true,json:async()=>({iceServers:'bad'})})});await assert.rejects(invalid(),/Invalid/);
+let relayClock=0,relayRequests=0;
+const nearExpiry=createIceConfigLoader('/ice',{now:()=>relayClock,fetchImpl:async()=>{
+  relayRequests++;
+  return {ok:true,json:async()=>({...routes,expiresAt:new Date(relayClock+90000).toISOString()})};
+}});
+await nearExpiry();relayClock=29999;await nearExpiry();assert.equal(relayRequests,1);
+relayClock=30000;await nearExpiry();assert.equal(relayRequests,2,'refresh before provider expiry even within the ordinary cache window');
+const expired=createIceConfigLoader('/ice',{now:()=>0,fetchImpl:async()=>({ok:true,json:async()=>({...routes,expiresAt:new Date(0).toISOString()})})});
+await assert.rejects(expired(),/Invalid/);
 const applied=[];
 const sender=(kind,encodings)=>({track:{kind},getParameters:()=>({encodings}),setParameters:async p=>applied.push({kind,...p})});
 await applyCallBandwidthLimits({getSenders:()=>[sender('audio',[{}]),sender('video',[{}]),sender('video',[{maxBitrate:100000,maxFramerate:10}]),sender('audio',[]),{track:{kind:'video'},getParameters(){throw new Error('unsupported');}}]});
