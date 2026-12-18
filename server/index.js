@@ -1,6 +1,6 @@
 import { reportRoomPresence, roomPresenceSnapshot } from "./roomPresence.js";
 import { createEngineControl } from "./engineControl.js";
-import { createCallRelay, createTurnixRelay } from "./callRelay.js";
+import { createTurnixRelay } from "./callRelay.js";
 import { recordLoginAttempt, recentAccessAlerts, resolveAlertLocation } from "./accessAlerts.js";
 import { createClient } from "@supabase/supabase-js";
 import { StreamChat } from "stream-chat";
@@ -777,37 +777,23 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
-const turnixRelay = createTurnixRelay({
+const issueCallRelay = createTurnixRelay({
   apiToken: process.env.TURNIX_API_TOKEN?.trim(),
-});
-const issueCallRelay = turnixRelay || createCallRelay({
-  keyId: process.env.CLOUDFLARE_TURN_KEY_ID?.trim(),
-  apiToken: process.env.CLOUDFLARE_TURN_API_TOKEN?.trim(),
 });
 let managedCallRelayCheck = issueCallRelay ? "not-checked" : "not-configured";
 
-function configuredIceServers() {
-  const urls = String(process.env.TURN_URLS || "")
-    .split(",")
-    .map((url) => url.trim())
-    .filter(Boolean);
-  const username = String(process.env.TURN_USERNAME || "").trim();
-  const credential = String(process.env.TURN_CREDENTIAL || "").trim();
-
-  return urls.length && username && credential ? [{ urls, username, credential }] : [];
-}
-
-function sendCallRoutes(res, iceServers) {
+function sendCallRoutes(res, { iceServers = [], expiresAt = null } = {}) {
   res.set("Cache-Control", "no-store");
-  res.json({ iceServers, relayConfigured: iceServers.length > 0 });
+  res.json({ iceServers, expiresAt, relayConfigured: iceServers.length > 0 });
 }
 
+// Older clients may still check this route; never expose managed credentials here.
 app.get("/api/call/ice-servers", (_req, res) => {
-  sendCallRoutes(res, configuredIceServers());
+  sendCallRoutes(res);
 });
 
 app.post("/api/call/ice-servers", async (req, res) => {
-  if (!issueCallRelay) return sendCallRoutes(res, configuredIceServers());
+  if (!issueCallRelay) return sendCallRoutes(res);
 
   res.set("Cache-Control", "no-store");
   const { accessKey, deviceId } = req.body || {};
@@ -823,14 +809,12 @@ app.post("/api/call/ice-servers", async (req, res) => {
   if (!device) return res.status(403).json({ error: "This device is not active" });
 
   try {
-    const iceServers = await issueCallRelay(device.id);
+    const routes = await issueCallRelay(device.id);
     managedCallRelayCheck = "ready";
-    sendCallRoutes(res, iceServers);
+    sendCallRoutes(res, routes);
   } catch {
     managedCallRelayCheck = "unavailable";
     console.warn("Managed call relay unavailable");
-    const fallback = configuredIceServers();
-    if (fallback.length) return sendCallRoutes(res, fallback);
     res.status(503).json({ error: "Call relay unavailable" });
   }
 });
@@ -4780,12 +4764,12 @@ async function startServer() {
           "Server running on port",
           PORT
         );
-        if (turnixRelay) {
+        if (issueCallRelay) {
           // Check credential issuance once without logging any credential material.
           managedCallRelayCheck = "checking";
-          turnixRelay(Symbol("startup-check")).then(servers => {
+          issueCallRelay(Symbol("startup-check")).then(({ iceServers }) => {
             managedCallRelayCheck = "ready";
-            console.log("Turnix call relay ready:", servers.length, "ICE server entries");
+            console.log("Turnix call relay ready:", iceServers.length, "ICE server entries");
           }).catch(() => {
             managedCallRelayCheck = "unavailable";
             console.warn("Turnix call relay credential check failed");
