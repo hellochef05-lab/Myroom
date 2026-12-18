@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { isCandidateForDescription } from "../src/callNetwork.js";
+import { isCandidateForDescription, isFreshCallRelay } from "../src/callNetwork.js";
 
 const source = readFileSync("src/App.jsx", "utf8");
 const start = source.indexOf("    const onSignal = async (data) => {");
@@ -16,7 +16,7 @@ const onSignal = runInNewContext(source.slice(start, end) + "\nonSignal", {
   callAttemptRef: { current: 1 }, callIdRef, iceQueueRef, pendingOfferRef,
   isCallerRef: { current: false }, answeringRef: { current: false }, callActiveRef: { current: false },
   acceptedRef: { current: false }, incomingRoutesRef: { current: null },
-  pcRef: signalingPeerRef, isCandidateForDescription, RTCIceCandidate: function (candidate) { Object.assign(this, candidate); },
+  pcRef: signalingPeerRef, isCandidateForDescription, isFreshCallRelay, callRoutesRef: {current:null}, RTCIceCandidate: function (candidate) { Object.assign(this, candidate); },
   cleanupCall() { cleanups++; callIdRef.current = null; },
   loadCallIceConfig: async () => null,
   setIncoming: call => rings.push(call), setRemoteName() {}, setCallType() {}, console,
