@@ -1,5 +1,15 @@
 # React + Vite
 
+## SayUp call relay
+
+To enable Turnix managed TURN credentials, set `TURNIX_API_TOKEN` as a secret
+environment variable on the backend (Render), not on the Vite client or in Git.
+The existing authenticated call ICE endpoint issues short-lived credentials for
+active devices; Turnix takes precedence over the optional Cloudflare relay.
+After deployment, check `/api/health` for `managedCallRelayCheck: "ready"`.
+If credentials cannot be issued (including exhausted free quota), the existing
+fallback remains available. No automatic paid plan changes are made.
+
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
 
 Currently, two official plugins are available:
@@ -14,3 +24,4 @@ The React Compiler is not enabled on this template because of its impact on dev 
 ## Expanding the ESLint configuration
 
 If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+
