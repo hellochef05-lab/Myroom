@@ -25,13 +25,17 @@ export function createIceConfigLoader(url, {
     })).then(async response => {
       if (!response.ok) throw new Error('Call route lookup failed');
       const data = await response.json();
-      if (!Array.isArray(data?.iceServers)) throw new Error('Invalid call routes');
+      if (!Array.isArray(data?.iceServers) || (data.relayConfigured && !isFreshCallRelay(data, now()))) {
+        throw new Error('Invalid call routes');
+      }
       return data;
     });
     pending = Promise.race([request, timeout]).then(data => {
       cached = data;
       // Retry absent relay configuration soon after an administrator enables it.
-      expiresAt = now() + (data.relayConfigured ? 60000 : 10000);
+      expiresAt = data.relayConfigured
+        ? Math.min(now() + 60000, Date.parse(data.expiresAt) - 60000)
+        : now() + 10000;
       return data;
     }).finally(() => {
       clearTimeout(timer);
@@ -42,10 +46,25 @@ export function createIceConfigLoader(url, {
 }
 
 export function getRelayServers(servers) {
-  return (servers ?? []).flatMap(server => {
+  return (Array.isArray(servers) ? servers : []).flatMap(server => {
     const urls = [server?.urls].flat().filter(url => typeof url === 'string' && /^turns?:/i.test(url));
     return urls.length && server.username && server.credential ? [{ ...server, urls }] : [];
   });
+}
+
+export function isFreshCallRelay(data, now = Date.now()) {
+  return data?.relayConfigured === true &&
+    Date.parse(data.expiresAt) > now + 60000 &&
+    getRelayServers(data.iceServers).length > 0;
+}
+
+export function selectCallIceConfig(data, stunServers, fallbackServers, preferRelay = false, now = Date.now()) {
+  if (!isFreshCallRelay(data, now)) {
+    return { iceServers: [...stunServers, ...fallbackServers], iceTransportPolicy: 'all' };
+  }
+  return preferRelay
+    ? { iceServers: getRelayServers(data.iceServers), iceTransportPolicy: 'relay' }
+    : { iceServers: [...data.iceServers, ...stunServers], iceTransportPolicy: 'all' };
 }
 
 export function isCallTransportConnected(pc) {
