@@ -1793,6 +1793,7 @@ function WebRTCCall({
   const offerPreparationRef = useRef(null);
   const pcRef = useRef(null);
   const localStreamRef = useRef(null);
+  const cameraSwitchRef = useRef(null);
   const remoteStreamRef = useRef(null);
   const pendingOfferRef = useRef(null);
   const iceQueueRef = useRef([]);
@@ -2086,6 +2087,7 @@ function WebRTCCall({
   };
 
   const cleanupCall = () => {
+    cameraSwitchRef.current = null;
     callAttemptRef.current += 1;
     callIdRef.current = null;
     fastRecoveryUsedRef.current = false;
@@ -3115,6 +3117,7 @@ function WebRTCCall({
   };
 
   const toggleCamera = () => {
+    if (cameraSwitchRef.current) return;
     const stream = localStreamRef.current;
     if (!stream) return;
 
@@ -3126,40 +3129,69 @@ function WebRTCCall({
   };
 
   const switchCamera = async () => {
-    if (callType !== "video" || cameraOff) return;
+    if (callType !== "video" || cameraOff || cameraSwitchRef.current) return;
 
-    const currentStream = localStreamRef.current;
+    const stream = localStreamRef.current;
     const pc = pcRef.current;
-    if (!currentStream || !pc) return;
+    const sender = pc?.getSenders().find((item) => item.track?.kind === "video");
+    if (!stream || !sender || pc.signalingState === "closed") return;
 
-    const nextFacingMode = facingMode === "user" ? "environment" : "user";
+    const currentFacing = sender.track.getSettings?.().facingMode || facingMode;
+    const nextFacing = currentFacing === "environment" ? "user" : "environment";
+    const switchId = {};
+    cameraSwitchRef.current = switchId;
+    const isCurrent = () => cameraSwitchRef.current === switchId &&
+      localStreamRef.current === stream && pcRef.current === pc && pc.signalingState !== "closed";
+
+    const openCamera = async (facing, requireFacing) => {
+      const video = callVideoConstraints(facing);
+      if (requireFacing) video.facingMode = { exact: facing };
+      const replacement = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+      const track = replacement.getVideoTracks()[0];
+      let adopted = false;
+      try {
+        if (!isCurrent()) return false;
+        const reportedFacing = track?.getSettings?.().facingMode;
+        if (!track || (requireFacing && reportedFacing && reportedFacing !== facing)) {
+          throw new Error("Requested camera unavailable");
+        }
+
+        await sender.replaceTrack(track);
+        if (!isCurrent()) return false;
+        stream.addTrack(track);
+        adopted = true;
+        setFacingMode(reportedFacing || facing);
+
+        if (localVideoRef.current) {
+          localVideoRef.current.srcObject = stream;
+          localVideoRef.current.play?.().catch(() => {});
+        }
+        return true;
+      } finally {
+        replacement.getTracks().forEach((candidate) => {
+          if (!adopted || candidate !== track) candidate.stop();
+        });
+      }
+    };
 
     try {
-      const replacementStream = await navigator.mediaDevices.getUserMedia({
-        video: callVideoConstraints(nextFacingMode),
-        audio: false,
-      });
-      const replacementTrack = replacementStream.getVideoTracks()[0];
-      if (!replacementTrack) return;
-
-      const sender = pc.getSenders().find((item) => item.track?.kind === "video");
-      if (sender) await sender.replaceTrack(replacementTrack);
-
-      currentStream.getVideoTracks().forEach((track) => {
-        currentStream.removeTrack(track);
+      // Some phones only allow one active camera. Leave the audio track alone.
+      for (const track of stream.getVideoTracks()) {
         track.stop();
-      });
-      currentStream.addTrack(replacementTrack);
-      localStreamRef.current = currentStream;
-      setFacingMode(nextFacingMode);
-
-      if (localVideoRef.current) {
-        localVideoRef.current.srcObject = currentStream;
-        localVideoRef.current.play?.().catch(() => {});
+        stream.removeTrack(track);
       }
-    } catch (err) {
-      console.error("switch camera failed", err);
-      alert("Could not switch camera. Your device/browser may not expose a second camera.");
+      await openCamera(nextFacing, true);
+    } catch (error) {
+      if (!isCurrent()) return;
+      console.error("switch camera failed", error);
+      const restored = await openCamera(currentFacing, false).catch(() => false);
+      if (!isCurrent()) return;
+      if (!restored) setCameraOff(true);
+      alert(restored
+        ? "Could not switch cameras. The original camera is back on."
+        : "Could not restart the camera. Audio is still on; rejoin to use video.");
+    } finally {
+      if (cameraSwitchRef.current === switchId) cameraSwitchRef.current = null;
     }
   };
 
