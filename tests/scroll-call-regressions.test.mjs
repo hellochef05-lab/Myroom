@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
-import { isCandidateForDescription } from '../src/callNetwork.js';
+import { isCallTransportConnected, isCandidateForDescription } from '../src/callNetwork.js';
 const source=fs.readFileSync('src/App.jsx','utf8');
 function handler(name,next,context){
  const start=source.indexOf(`    const ${name} = `);
@@ -17,10 +17,13 @@ scrolling.current=false;follow();while(frames.length)frames.shift()();assert.equ
 const start=source.indexOf('        if (data.type === "accept") {');
 const end=source.indexOf('        if (data.type === "ice-restart-request")',start);
 const signals=[];
-const accept=vm.runInNewContext('(async (data)=>{'+source.slice(start,end)+'})',{
- callAttemptRef:{current:0},attemptId:0,acceptedRef:{current:false},isCallerRef:{current:true},offerPreparedRef:{current:true},pcRef:{current:{localDescription:{type:'offer',sdp:'a=ice-ufrag:current'}}},emitCallSignal(data){signals.push(data);},myName:'caller',localIceCandidatesRef:{current:[{candidate:'relay-route',usernameFragment:'current'},{candidate:'old-route',usernameFragment:'old'}]},isCandidateForDescription,setConnectionMessage(){},armConnectionRecovery(){},armCallSetupDeadline(){},
+const replayStart=source.indexOf('  const replayLocalDescription =');
+const replayEnd=source.indexOf('  const armCallSetupDeadline =',replayStart);
+const accept=vm.runInNewContext(source.slice(replayStart,replayEnd)+'\n(async (data)=>{'+source.slice(start,end)+'})',{
+ callAttemptRef:{current:0},attemptId:0,acceptedRef:{current:false},isCallerRef:{current:true},offerPreparedRef:{current:true},pcRef:{current:{localDescription:{type:'offer',sdp:'a=ice-ufrag:current'}}},emitCallSignal(data){signals.push(data);},localOfferSignalRef:{current:{type:'offer',offerId:'cached-offer'}},isCallTransportConnected,localIceCandidatesRef:{current:[{candidate:'relay-route',usernameFragment:'current'},{candidate:'old-route',usernameFragment:'old'}]},isCandidateForDescription,setConnectionMessage(){},armConnectionRecovery(){},armCallSetupDeadline(){},
 });
 await accept({type:'accept',offerReady:false,callType:'audio'});
 assert.deepEqual(signals.map(s=>s.type),['offer','ice']);
+assert.equal(signals[0].offerId,'cached-offer');
 assert.equal(signals[1].candidate.candidate,'relay-route');
 console.log('Passed: respect active gesture; prevent delayed scroll; follow latest when idle; replay late-join ICE.');

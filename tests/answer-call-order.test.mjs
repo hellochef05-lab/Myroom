@@ -4,7 +4,7 @@ import vm from 'node:vm';
 
 const source = readFileSync('src/App.jsx', 'utf8');
 const start = source.indexOf('  const answerCall = async');
-const end = source.indexOf('  const declineCall =', start);
+const end = source.indexOf('  const hangup =', start);
 const offerStart = source.indexOf('  const handleOffer = async');
 const offerEnd = source.indexOf('  const startOfferFlow =', offerStart);
 const tick = () => new Promise(resolve => setImmediate(resolve));

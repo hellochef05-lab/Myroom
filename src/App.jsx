@@ -1283,7 +1283,6 @@ function CallOverlay({
   onToggleMute,
   onToggleCamera,
   onSwitchCamera,
-  onShareScreen,
   onOpenSupport,
   muted,
   cameraOff,
@@ -1795,7 +1794,6 @@ function WebRTCCall({
   const pcRef = useRef(null);
   const localStreamRef = useRef(null);
   const remoteStreamRef = useRef(null);
-  const screenStreamRef = useRef(null);
   const pendingOfferRef = useRef(null);
   const iceQueueRef = useRef([]);
   const localIceCandidatesRef = useRef([]);
@@ -1810,7 +1808,6 @@ function WebRTCCall({
   const answerPreparedPeerRef = useRef(null);
   const isCallerRef = useRef(false);
   const offerPreparedRef = useRef(false);
-  const disconnectTimeoutRef = useRef(null);
   const callActiveRef = useRef(false);
   const userMutedRef = useRef(false);
   const audioRepairInFlightRef = useRef(false);
@@ -2100,11 +2097,6 @@ function WebRTCCall({
       connectionAttemptTimeoutRef.current = null;
     }
 
-    if (disconnectTimeoutRef.current) {
-      clearTimeout(disconnectTimeoutRef.current);
-      disconnectTimeoutRef.current = null;
-    }
-
     callActiveRef.current = false;
     userMutedRef.current = false;
     audioRepairInFlightRef.current = false;
@@ -2152,11 +2144,6 @@ function WebRTCCall({
     lastIceRestartAtRef.current = 0;
     lastNegotiatedAtRef.current = 0;
     activeCallTypeRef.current = null;
-
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach((t) => t.stop());
-      screenStreamRef.current = null;
-    }
 
     if (pcRef.current) {
       pcRef.current.ontrack = null;
@@ -2360,10 +2347,6 @@ function WebRTCCall({
           connectionAttemptTimeoutRef.current = null;
         }
 
-        if (disconnectTimeoutRef.current) {
-          clearTimeout(disconnectTimeoutRef.current);
-          disconnectTimeoutRef.current = null;
-        }
         return;
       }
 
@@ -2993,7 +2976,7 @@ function WebRTCCall({
                 if (isCurrentAttempt()) cleanupCall();
               }
               if (signalError || !result?.ok) {
-                resolve({ ok: false });
+                resolve({ ok: false, timedOutSocket: signalError ? socket : null });
                 return;
               }
               resolve(result);
@@ -3001,6 +2984,7 @@ function WebRTCCall({
           );
         });
 
+      let reconnectedAfterTimeout = false;
       for (let attempt = 0; isCurrentAttempt() && !acceptedRef.current; attempt += 1) {
         const roomReady = await ensureCallRoomReady();
         if (!isCurrentAttempt() || acceptedRef.current) return;
@@ -3025,6 +3009,13 @@ function WebRTCCall({
         if (result.ok && result.recipients > 0) {
           setConnectionMessage("Ringing…");
           return;
+        }
+        // A timed-out socket can still look connected. Rejoin once on a fresh
+        // connection instead of indefinitely retrying the same stale socket.
+        const timedOutSocket = result.timedOutSocket;
+        if (!reconnectedAfterTimeout && timedOutSocket?.connected && socketRef.current === timedOutSocket) {
+          reconnectedAfterTimeout = true;
+          timedOutSocket.disconnect();
         }
         setConnectionMessage(result.ok ? "Waiting for the other person to come online…" : "Weak network — retrying call…");
         await wait(Math.min(8000, 1000 + attempt * 1500));
@@ -3086,11 +3077,6 @@ function WebRTCCall({
       cleanupCall();
       window.alert(callFailureMessage(err, navigator.userAgent));
     }
-  };
-
-  const declineCall = () => {
-    emitCallSignal({ type: "hangup" });
-    cleanupCall();
   };
 
   const hangup = () => {
@@ -3177,38 +3163,6 @@ function WebRTCCall({
     }
   };
 
-  const shareScreen = async () => {
-    try {
-      if (!pcRef.current) return;
-
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-      });
-
-      screenStreamRef.current = displayStream;
-
-      const screenTrack = displayStream.getVideoTracks()[0];
-      const sender = pcRef.current
-        .getSenders()
-        .find((s) => s.track?.kind === "video");
-
-      if (sender && screenTrack) {
-        await sender.replaceTrack(screenTrack);
-      }
-
-      screenTrack.onended = async () => {
-        const cameraTrack = localStreamRef.current?.getVideoTracks?.()[0];
-        if (sender && cameraTrack) {
-          await sender.replaceTrack(cameraTrack);
-        }
-        displayStream.getTracks().forEach((t) => t.stop());
-        screenStreamRef.current = null;
-      };
-    } catch (err) {
-      console.error("screen share failed", err);
-    }
-  };
-
   return (
     <div className="room-call-container">
       <CallHeader
@@ -3250,12 +3204,11 @@ function WebRTCCall({
         remoteAudioRef={remoteAudioRef}
         onAnswer={answerCall}
         answering={answering}
-        onDecline={declineCall}
+        onDecline={hangup}
         onHangup={hangup}
         onToggleMute={toggleMute}
         onToggleCamera={toggleCamera}
         onSwitchCamera={switchCamera}
-        onShareScreen={shareScreen}
         onOpenSupport={onOpenSupport}
         muted={muted}
         cameraOff={cameraOff}
