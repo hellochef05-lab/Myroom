@@ -100,11 +100,13 @@ export function connectedCallStatus(isVideo, videoPlaying) {
   return videoPlaying ? 'Video call connected' : 'Call connected · Waiting for video…';
 }
 
+const VIDEO_MAX_FRAME_RATE = 24;
+
 export const callVideoConstraints = (facingMode) => ({
   facingMode: { ideal: facingMode },
-  width: { ideal: 640, max: 640 },
-  height: { ideal: 360, max: 480 },
-  frameRate: { ideal: 15, max: 15 },
+  width: { ideal: 1280 },
+  height: { ideal: 720 },
+  frameRate: { ideal: VIDEO_MAX_FRAME_RATE, max: VIDEO_MAX_FRAME_RATE },
 });
 
 // Browser congestion control can reduce further below these ceilings. Parameter
@@ -117,10 +119,10 @@ export async function applyCallBandwidthLimits(pc) {
       const parameters = sender.getParameters();
       if (!parameters.encodings?.length) return;
       for (const encoding of parameters.encodings) {
-        const ceiling = kind === 'audio' ? 32000 : 350000;
+        const ceiling = kind === 'audio' ? 32000 : 1200000;
         encoding.maxBitrate = Math.min(encoding.maxBitrate ?? ceiling, ceiling);
         if (kind === 'video') {
-          encoding.maxFramerate = Math.min(encoding.maxFramerate ?? 15, 15);
+          encoding.maxFramerate = Math.min(encoding.maxFramerate ?? VIDEO_MAX_FRAME_RATE, VIDEO_MAX_FRAME_RATE);
         }
       }
       await sender.setParameters(parameters);
