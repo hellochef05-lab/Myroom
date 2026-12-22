@@ -1,3 +1,4 @@
+import { reportAppError, showAppError } from "./appErrorReporter.js";
 import { jumpToQuotedMessage } from "./replyNavigation.js";
 import { apiFetch, readLocalJson, wait } from "./appRequests.js";
 import { deleteMessageImmediately, isMessageHidden } from "./messageDeletion.js";
@@ -193,6 +194,20 @@ const quotedMessageSelector = (state) => ({
 function WhatsAppQuotedMessagePreview() {
   const { useMessageComposer, useStateStore } = useContext(ChatRuntimeContext);
   const messageComposer = useMessageComposer();
+  useEffect(() => {
+    const failures = state => new Map((state?.attachments || []).map(attachment =>
+      [attachment.localMetadata?.id, attachment.localMetadata?.uploadState]));
+    return messageComposer.attachmentManager?.state?.subscribe((next, previous) => {
+      if (!previous) return;
+      const before = failures(previous);
+      for (const [id, status] of failures(next)) {
+        if ((status === "failed" || status === "blocked") && before.get(id) !== status) {
+          reportAppError("chatAttachment");
+        }
+      }
+    });
+  }, [messageComposer]);
+
   const { pendingDeleteIds } = useContext(ChatMessageActionsContext);
   const { quotedMessage } =
     useStateStore(messageComposer.state, quotedMessageSelector) || {};
@@ -547,7 +562,10 @@ function ReliableMessageInput(props) {
     const showMessage = (message) => {
       const action = updateMessageRef.current;
       // A send may finish after switching rooms; update only its own room UI.
-      if (action.queueKey === queueKey) action.updateMessage?.(message);
+      if (action.queueKey === queueKey) {
+        if (message.status === "failed") reportAppError("chatSend");
+        action.updateMessage?.(message);
+      }
     };
     // The factory stores showMessage; it never reads the ref during render.
     // eslint-disable-next-line react-hooks/refs
@@ -1841,6 +1859,12 @@ function WebRTCCall({
   const [callType, setCallType] = useState(null);
   const [muted, setMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
+  useEffect(() => {
+    if (/weak network|network blocked|microphone reconnecting/i.test(connectionMessage)) {
+      reportAppError("callRecovery");
+    }
+  }, [connectionMessage]);
+
   const [facingMode, setFacingMode] = useState("user");
   const [remoteName, setRemoteName] = useState("Contact");
   const [connectionMessage, setConnectionMessage] = useState("");
@@ -2926,7 +2950,7 @@ function WebRTCCall({
 
   const startCall = async (type) => {
     if (!socketRef.current) {
-      alert("Connecting… tap Call again in a moment.");
+      showAppError("callConnecting", "Connecting… tap Call again in a moment.");
       return;
     }
 
@@ -3026,7 +3050,7 @@ function WebRTCCall({
       if (!isCurrentAttempt()) return;
       console.error("startCall failed", err);
       cleanupCall();
-      window.alert(callFailureMessage(err, navigator.userAgent));
+      showAppError("callStart", callFailureMessage(err, navigator.userAgent));
     }
   };
 
@@ -3077,7 +3101,7 @@ function WebRTCCall({
       console.error("answerCall failed", err);
       emitCallSignal({ type: "hangup" });
       cleanupCall();
-      window.alert(callFailureMessage(err, navigator.userAgent));
+      showAppError("callAnswer", callFailureMessage(err, navigator.userAgent));
     }
   };
 
@@ -3187,7 +3211,7 @@ function WebRTCCall({
       const restored = await openCamera(currentFacing, false).catch(() => false);
       if (!isCurrent()) return;
       if (!restored) setCameraOff(true);
-      alert(restored
+      showAppError("callCameraSwitch", restored
         ? "Could not switch cameras. The original camera is back on."
         : "Could not restart the camera. Audio is still on; rejoin to use video.");
     } finally {
@@ -3531,7 +3555,7 @@ function MyMessage(props) {
         messageId: message.quoted_message?.id,
         loadOriginal: jumpToOriginalMessage,
         reducedMotion: window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches,
-      }).catch(() => window.alert("Couldn’t open the original message. Try again when connected."));
+      }).catch(() => showAppError("chatOriginal", "Couldn’t open the original message. Try again when connected."));
     };
 
     const addReaction = async (reactionType, event) => {
@@ -3569,7 +3593,7 @@ function MyMessage(props) {
           },
         });
       } catch {
-        window.alert("Couldn't delete the message. Please try again.");
+        showAppError("chatDelete", "Couldn't delete the message. Please try again.");
       }
     };
 
@@ -3602,7 +3626,7 @@ function MyMessage(props) {
         await client?.updateMessage({ id: message.id, text: nextText.trim() });
       } catch (error) {
         console.error("Could not edit message", error);
-        alert("This message could not be edited.");
+        showAppError("chatEdit", "This message could not be edited.");
       }
     };
 
@@ -3626,7 +3650,7 @@ function MyMessage(props) {
         alert(`Forwarded to Room ${destination.trim()}`);
       } catch (error) {
         console.error("Could not forward message", error);
-        alert("This message could not be forwarded to that room.");
+        showAppError("chatForward", "This message could not be forwarded to that room.");
       }
     };
 
@@ -4503,12 +4527,12 @@ async function sendSupportMessage() {
   const message = String(supportForm.message || "").trim();
 
   if (!key) {
-    alert("Please enter your Access Key first.");
+    showAppError("accessKeyRequired", "Please enter your Access Key first.");
     return;
   }
 
   if (!message) {
-    alert("Please type your support message.");
+    showAppError("supportMessageRequired", "Please type your support message.");
     return;
   }
 
@@ -4545,7 +4569,7 @@ async function sendSupportMessage() {
 
     await loadSupportTickets(key);
   } catch (err) {
-    alert(err.message || "Failed to send support message");
+    showAppError("supportFailed", err.message || "Failed to send support message");
   } finally {
     setSupportSending(false);
   }
@@ -4556,12 +4580,12 @@ async function replyToSupportTicket(ticketId) {
   const message = String(supportReplyText || "").trim();
 
   if (!key) {
-    alert("Access Key is required.");
+    showAppError("accessKeyRequired", "Access Key is required.");
     return;
   }
 
   if (!message) {
-    alert("Please type your reply.");
+    showAppError("supportMessageRequired", "Please type your reply.");
     return;
   }
 
@@ -4591,7 +4615,7 @@ async function replyToSupportTicket(ticketId) {
     setSupportReplyText("");
     await loadSupportTickets(key);
   } catch (err) {
-    alert(err.message || "Failed to send reply");
+    showAppError("supportReply", err.message || "Failed to send reply");
   } finally {
     setSupportSending(false);
   }
@@ -4600,7 +4624,7 @@ async function replyToSupportTicket(ticketId) {
   async function submitSupport() {
   if (supportMode === "public") {
     if (!supportForm.message.trim()) {
-      alert("Please write your message");
+      showAppError("supportMessageRequired", "Please write your message");
       return;
     }
 
@@ -4636,7 +4660,7 @@ async function replyToSupportTicket(ticketId) {
         message: "",
       }));
     } catch (err) {
-      alert(err.message || "Failed to send support message");
+      showAppError("supportFailed", err.message || "Failed to send support message");
     } finally {
       setSupportSending(false);
     }
@@ -4649,7 +4673,7 @@ async function replyToSupportTicket(ticketId) {
 async function subscribeAndGenerateAccessKey(e) {
   e?.preventDefault?.();
   if (!subscribeName || !subscribeContact || !subscribePlan || !subscribeUpiReference) {
-    alert("Enter username, phone/email, and UPI payment reference number");
+    showAppError("signupFields", "Enter username, phone/email, and UPI payment reference number");
     return;
   }
 
@@ -4677,7 +4701,7 @@ async function subscribeAndGenerateAccessKey(e) {
   if (result.status === "approved" && result.accessKey) {
     alert(`Payment approved. Your Access Key is: ${result.accessKey}`);
   } else if (result.status === "rejected") {
-    alert(result.message || "Your payment request was rejected.");
+    showAppError("signupRejected", result.message || "Your payment request was rejected.");
   } else {
     alert("Your payment request is already pending admin approval.");
   }
@@ -4686,7 +4710,7 @@ async function subscribeAndGenerateAccessKey(e) {
 }
 
     if (!res.ok) {
-      alert(result.error || "Subscription failed");
+      showAppError("signupFailed", result.error || "Subscription failed");
       return;
     }
 
@@ -4701,7 +4725,7 @@ async function subscribeAndGenerateAccessKey(e) {
     setGeneratedAccessKey("");
   } catch (err) {
     console.error("subscribe error:", err);
-    alert("Subscription failed");
+    showAppError("signupFailed", "Subscription failed");
   }
 }
 
@@ -5267,12 +5291,12 @@ async function adminUpdateTicketStatus(requestId, status) {
 
   async function joinRoom() {
   if (!name || !accessKey || !room) {
-    alert("Enter your name, Access Key and room number");
+    showAppError("loginFields", "Enter your name, Access Key and room number");
     return;
   }
 
     if (!apiKey) {
-      alert("Missing VITE_STREAM_API_KEY in frontend .env");
+      showAppError("appConfig", "Missing VITE_STREAM_API_KEY in frontend .env");
       return;
     }
 
@@ -5383,7 +5407,7 @@ async function adminUpdateTicketStatus(requestId, status) {
       if (chatClient?.userID) {
         await chatClient.disconnectUser().catch(() => {});
       }
-      alert(err.message || "Join failed - see console");
+      showAppError("loginFailed", err.message || "Join failed - see console");
     } finally {
       setJoining(false);
     }
@@ -5420,7 +5444,7 @@ async function adminUpdateTicketStatus(requestId, status) {
       alert("Chat cleared for everyone in this room.");
     } catch (error) {
       console.error("Clear chat error:", error);
-      alert(error.message || "Failed to clear chat");
+      showAppError("chatClear", error.message || "Failed to clear chat");
     } finally {
       setClearingChat(false);
     }
@@ -5450,7 +5474,7 @@ async function adminUpdateTicketStatus(requestId, status) {
     const key = String(accessKey || "").trim();
 
     if (!key) {
-      alert("Enter your Access Key first");
+      showAppError("accessKeyRequired", "Enter your Access Key first");
       return;
     }
 
@@ -5471,14 +5495,14 @@ async function adminUpdateTicketStatus(requestId, status) {
       const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
-        alert(data.error || "Failed to manage rooms");
+        showAppError("roomManagement", data.error || "Failed to manage rooms");
         return;
       }
 
       alert(`Deleted ${data.deleted || 0} room(s) for this Access Key`);
     } catch (err) {
       console.error("Manage room error:", err);
-      alert(err.message || "Failed to manage rooms");
+      showAppError("roomManagement", err.message || "Failed to manage rooms");
     }
   }
 

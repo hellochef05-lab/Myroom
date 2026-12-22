@@ -81,6 +81,11 @@ export default function AdminDashboard({ API_BASE, onBack }) {
   const headingRef = useRef(null);
   const showOverview = activeView === "overview";
   const [search, setSearch] = useState("");
+  const [appErrors, setAppErrors] = useState([]);
+  const [appErrorsNotice, setAppErrorsNotice] = useState("");
+  const [seenAppErrorsAt, setSeenAppErrorsAt] = useState(() => Number(readLocalJson("sayup_admin_app_errors_seen", 0)) || 0);
+  const lastAppErrorAt = appErrors[0]?.lastSeenAt || 0;
+  const unreadAppErrors = activeView === "app_errors" ? 0 : appErrors.filter(entry => entry.lastSeenAt > seenAppErrorsAt).length;
   const [seenAlertsAt, setSeenAlertsAt] = useState(() => Number(readLocalJson("sayup_admin_alerts_seen_at", 0)) || 0);
 
   const [dashboard, setDashboard] = useState({
@@ -173,6 +178,40 @@ export default function AdminDashboard({ API_BASE, onBack }) {
       window.removeEventListener("offline", handleOffline);
     };
   }, []);
+
+  useEffect(() => {
+    if (!authenticated || !isAdminOnline) return;
+    const controller = new AbortController();
+    let running = false;
+    async function refresh() {
+      if (running || controller.signal.aborted) return;
+      running = true;
+      try {
+        const response = await fetch(`${API_BASE}/api/admin/app-errors`, {
+          headers, signal: controller.signal, cache: "no-store",
+        });
+        const data = await response.json();
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          setAppErrorsNotice(data.error || "App errors are temporarily unavailable.");
+          return;
+        }
+        setAppErrors(Array.isArray(data.errors) ? data.errors : []);
+        setAppErrorsNotice("");
+      } catch {
+        if (!controller.signal.aborted) setAppErrorsNotice("App errors are temporarily unavailable.");
+      } finally { running = false; }
+    }
+    void refresh();
+    const interval = setInterval(refresh, 30000);
+    return () => { controller.abort(); clearInterval(interval); };
+  }, [authenticated, isAdminOnline, API_BASE, headers]);
+
+  useEffect(() => {
+    if (activeView !== "app_errors" || !lastAppErrorAt || lastAppErrorAt <= seenAppErrorsAt) return;
+    setSeenAppErrorsAt(lastAppErrorAt);
+    try { localStorage.setItem("sayup_admin_app_errors_seen", String(lastAppErrorAt)); } catch { /* Session still works. */ }
+  }, [activeView, lastAppErrorAt, seenAppErrorsAt]);
 
   async function request(path, options = {}) {
     if (!navigator.onLine) {
@@ -814,6 +853,9 @@ export default function AdminDashboard({ API_BASE, onBack }) {
 
             <nav className="admin-quick-nav" aria-label="Admin sections">
               <button onClick={() => openView("access_alerts")}>Access alerts</button>
+              <button onClick={() => openView("app_errors")}>
+                App errors{unreadAppErrors ? ` (${unreadAppErrors} new)` : ""}
+              </button>
               <button onClick={() => openView("users")}>Users</button>
               <button onClick={() => openView("devices")}>Devices</button>
               <button onClick={() => openView("rooms")}>Rooms</button>
@@ -831,6 +873,24 @@ export default function AdminDashboard({ API_BASE, onBack }) {
               {["users", "online", "joined", "active", "expired"].includes(activeView) && (
                 <div className="admin-detail-heading">
                   <input aria-label="Search users" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search name, contact or Access Key" />
+                </div>
+              )}
+
+              {activeView === "app_errors" && (
+                <div className="admin-record-list">
+                  <p>Repeated errors are grouped by type. No chat content or account details are collected.</p>
+                  {appErrorsNotice && <p role="status">{appErrorsNotice}</p>}
+                  {appErrors.length ? appErrors.map(entry => (
+                    <article className="admin-user-card" key={entry.code}>
+                      <div className="admin-user-card-top">
+                        <div>
+                          <h3>{entry.label}</h3>
+                          <p>Last seen {formatDateTime(entry.lastSeenAt)}</p>
+                        </div>
+                        <span className="admin-status danger">{entry.count} report{entry.count === 1 ? "" : "s"}</span>
+                      </div>
+                    </article>
+                  )) : !appErrorsNotice && <EmptyState>No recent app errors.</EmptyState>}
                 </div>
               )}
 

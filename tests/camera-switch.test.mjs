@@ -7,7 +7,7 @@ const source = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
 const handler = source.split('  const switchCamera = async () => {')[1].split('\n  return (')[0];
 const createSwitch = new Function(
   'callType', 'cameraOff', 'localStreamRef', 'pcRef', 'facingMode', 'navigator',
-  'callVideoConstraints', 'setFacingMode', 'localVideoRef', 'console', 'alert',
+  'callVideoConstraints', 'setFacingMode', 'localVideoRef', 'console', 'showAppError',
   'cameraSwitchRef', 'setCameraOff', 'return async () => {' + handler,
 );
 
@@ -46,7 +46,7 @@ function mockCall(capture, replace) {
   }}};
   const switchCamera = createSwitch('video', false, localStreamRef, pcRef, 'user', navigator,
     callVideoConstraints, side => { facing = side; }, localVideoRef, {error() {}},
-    message => alerts.push(message), {current: null}, value => { off = value; });
+    (_code, message) => alerts.push(message), {current: null}, value => { off = value; });
   return {switchCamera, sender, original, audio, stream, attempts, alerts, facing: () => facing, off: () => off};
 }
 

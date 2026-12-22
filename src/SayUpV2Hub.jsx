@@ -1,3 +1,4 @@
+import { reportAppError, showAppError } from "./appErrorReporter.js";
 import { isMessageHidden } from "./messageDeletion.js";
 import { useRoomPresenceMembers } from "./roomPresenceContext.js";
 import { presenceSummary, presenceTime } from "./useRoomPresence.js";
@@ -92,9 +93,14 @@ export default function SayUpV2Hub({
   }, []);
 
   const requestNotifications = async () => {
-    if (!("Notification" in window)) return alert("Notifications are not supported on this device.");
-    const permission = await Notification.requestPermission();
-    if (permission === "granted") new Notification("SayUp notifications are ready", { body: `Room ${room} can now alert you while SayUp is open.` });
+    if (!("Notification" in window)) return showAppError("notificationsUnsupported", "Notifications are not supported on this device.");
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission === "denied") reportAppError("notificationsDenied");
+      if (permission === "granted") new Notification("SayUp notifications are ready", { body: `Room ${room} can now alert you while SayUp is open.` });
+    } catch {
+      showAppError("notificationsFailed", "Notification preference could not be changed right now.");
+    }
   };
 
   const toggleMute = async (nextMuted) => {
@@ -103,7 +109,7 @@ export default function SayUpV2Hub({
       else await channel.unmute();
       setMuted(nextMuted);
     } catch {
-      alert("Notification preference could not be changed right now.");
+      showAppError("notificationsFailed", "Notification preference could not be changed right now.");
     }
   };
 

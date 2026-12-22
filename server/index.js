@@ -1,3 +1,4 @@
+import { mountAppErrorAlerts } from "./appErrorAlerts.js";
 import { reportRoomPresence, roomPresenceSnapshot } from "./roomPresence.js";
 import { createEngineControl } from "./engineControl.js";
 import { createTurnixRelay } from "./callRelay.js";
@@ -55,6 +56,7 @@ function createEmptyDB() {
     supportMessages: [],
     loginHistory: [],
     accessLoginAlerts: [],
+    appErrors: [],
     engineEnabled: true,
     paymentSettings: {
       currencyCode: "AED",
@@ -707,6 +709,15 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 app.options(/.*/, cors(corsOptions));
+
+mountAppErrorAlerts(app, {
+  allowedOrigins: [...allowedOrigins, "https://sayup-chat.vercel.app", "https://sayup-admin.vercel.app"],
+  isReady: () => databaseReady,
+  readDB,
+  save: writeDB,
+  hasAdminPin: () => Boolean(process.env.ADMIN_PIN),
+  checkAdminPin,
+});
 
 app.use((req, res, next) => {
   if (req.path === "/api/health" || req.path.startsWith("/api/admin/") ||

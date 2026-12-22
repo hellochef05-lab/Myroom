@@ -1,3 +1,4 @@
+import { reportAppError } from "./appErrorReporter.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Dices, Trophy, X } from "lucide-react";
@@ -60,6 +61,7 @@ export default function LudoRoom({ apiBase, roomId, displayRoom, accessKey, devi
   const [connected, setConnected] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  useEffect(() => { if (error) reportAppError("gameFailed"); }, [error]);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const active = useRef(false);
   const pending = useRef(false);

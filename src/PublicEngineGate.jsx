@@ -1,3 +1,4 @@
+import { reportAppError } from "./appErrorReporter.js";
 import { useEffect, useState } from "react";
 import { ENGINE_UNAVAILABLE, readEngineStatus, wasEngineVerifiedForNavigation } from "./engineStatus.js";
 
@@ -8,6 +9,7 @@ const STATUS_REFRESH_MS = 15_000;
 export default function PublicEngineGate({ apiBase, children }) {
   const [verifiedOnNavigation] = useState(() => wasEngineVerifiedForNavigation(window.performance));
   const [status, setStatus] = useState(verifiedOnNavigation ? "on" : "checking");
+  useEffect(() => { if (status === "off") reportAppError("platformUnavailable"); }, [status]);
 
   useEffect(() => {
     let cancelled = false;

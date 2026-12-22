@@ -1,6 +1,7 @@
 export const adminViewTitles = {
   overview: "Admin Dashboard",
   access_alerts: "Access alerts",
+  app_errors: "App errors",
   users: "Users",
   online: "Online now",
   joined: "Joined this week",
