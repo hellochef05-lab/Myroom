@@ -1859,15 +1859,15 @@ function WebRTCCall({
   const [callType, setCallType] = useState(null);
   const [muted, setMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
+  const [facingMode, setFacingMode] = useState("user");
+  const [remoteName, setRemoteName] = useState("Contact");
+  const [connectionMessage, setConnectionMessage] = useState("");
+
   useEffect(() => {
     if (/weak network|network blocked|microphone reconnecting/i.test(connectionMessage)) {
       reportAppError("callRecovery");
     }
   }, [connectionMessage]);
-
-  const [facingMode, setFacingMode] = useState("user");
-  const [remoteName, setRemoteName] = useState("Contact");
-  const [connectionMessage, setConnectionMessage] = useState("");
   const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState(false);
   const [ludoOpen, setLudoOpen] = useState(false);
 
